@@ -23,6 +23,8 @@ function Find-LatestCatalogUpdate {
     param(
         [string]$Query,
         [string]$Label,
+        [string]$RequiredArch = "x86",
+        [switch]$IsDotNet,
         [switch]$AllowPreview
     )
 
@@ -44,6 +46,17 @@ function Find-LatestCatalogUpdate {
 
         if (-not $AllowPreview -and $title -match '\bPreview\b') { continue }
         if ($title -match '\bDynamic\b') { continue }
+
+        if ($IsDotNet) {
+            # У каталозі Microsoft для x86-пакетів .NET не пише "x86", а для x64/ARM64 пише явно
+            if ($RequiredArch -eq "x86") {
+                if ($title -match '\b(x64|ARM64)\b') { continue }
+            } else {
+                if ($title -notmatch "\b$RequiredArch\b") { continue }
+            }
+        } else {
+            if ($title -notmatch "$RequiredArch-based") { continue }
+        }
 
         # Витягуємо дату з колонки таблиці або з префіксу YYYY-MM у назві
         $parsedDate = [datetime]::MinValue
@@ -88,15 +101,16 @@ function Get-CatalogDownloadUrls {
 }
 
 $queries = @(
-    @{ Label = "LCU (Windows 10 $WindowsVersion $archNorm)"; Query = "Cumulative Update for Windows 10 Version $WindowsVersion for $archNorm-based Systems" },
-    @{ Label = ".NET 3.5/4.8 ($WindowsVersion $archNorm)"; Query = "Cumulative Update for .NET Framework 3.5 and 4.8 for Windows 10 Version $WindowsVersion for $archNorm" }
+    @{ Label = "LCU (Windows 10 $WindowsVersion $archNorm)"; Query = "Cumulative Update for Windows 10 Version $WindowsVersion for $archNorm-based Systems"; IsDotNet = $false; SkipNdp48 = $false },
+    @{ Label = ".NET Framework 4.8.1 Base (KB5011048 $WindowsVersion $archNorm)"; Query = "KB5011048 Windows 10 Version $WindowsVersion"; IsDotNet = $true; SkipNdp48 = $false },
+    @{ Label = ".NET 3.5/4.8.1 Cumulative ($WindowsVersion $archNorm)"; Query = "Cumulative Update for .NET Framework 3.5, 4.8 and 4.8.1 for Windows 10 Version $WindowsVersion"; IsDotNet = $true; SkipNdp48 = $true }
 )
 
 $foundAny = $false
 foreach ($q in $queries) {
     Write-Host "    -> Пошук: $($q.Label)..." -ForegroundColor Gray
     try {
-        $item = Find-LatestCatalogUpdate -Query $q.Query -Label $q.Label -AllowPreview:$IncludePreview
+        $item = Find-LatestCatalogUpdate -Query $q.Query -Label $q.Label -RequiredArch $archNorm -IsDotNet:$q.IsDotNet -AllowPreview:$IncludePreview
         if (-not $item) {
             Write-Host "       [УВАГА] Не знайдено жодного запису в каталозі для: $($q.Query)" -ForegroundColor Yellow
             continue
@@ -111,6 +125,9 @@ foreach ($q in $queries) {
         }
 
         foreach ($u in $urls) {
+            if ($q.SkipNdp48 -and $u -match '-ndp48_' -and ($urls -match '-ndp481_')) {
+                continue
+            }
             $fileName = [System.IO.Path]::GetFileName(([Uri]$u).AbsolutePath)
             $destPath = Join-Path $TargetDir $fileName
             $existingByKb = if ($item.KB) { Get-ChildItem -Path $TargetDir -Filter "*$($item.KB.ToLowerInvariant())*" -ErrorAction SilentlyContinue } else { $null }

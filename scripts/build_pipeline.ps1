@@ -132,28 +132,38 @@ try {
         if ($LASTEXITCODE -ne 0) { Write-Host "    [УВАГА] NetFx3 завершився з кодом $LASTEXITCODE" -ForegroundColor Yellow }
     }
 
-    # 5b. Двоетапна інтеграція оновлень (SSU -> LCU)
+    # 5b. Упорядкована інтеграція оновлень: SSU -> Windows LCU -> .NET 4.8.1 (KB5011048) -> .NET Cumulative
     $msuFiles = Get-ChildItem -Path $updatesDir -Filter "*.msu" -ErrorAction SilentlyContinue
     if ($msuFiles.Count -gt 0) {
-        Write-Host "    -> Розпакування та інтеграція оновлень безпеки..." -ForegroundColor Cyan
+        Write-Host "    -> Розпакування та інтеграція оновлень безпеки та .NET Framework..." -ForegroundColor Cyan
         $tempCabs = Join-Path $workRoot "_temp_cabs"
         New-Item -ItemType Directory -Path $tempCabs -Force | Out-Null
         try {
-            foreach ($msu in $msuFiles) {
+            $orderedMsus = @()
+            $orderedMsus += $msuFiles | Where-Object { $_.Name -notmatch 'kb5011048|ndp' }
+            $orderedMsus += $msuFiles | Where-Object { $_.Name -match 'kb5011048' }
+            $orderedMsus += $msuFiles | Where-Object { $_.Name -match 'ndp' -and $_.Name -notmatch 'kb5011048' }
+
+            $stepIdx = 0
+            foreach ($msu in $orderedMsus) {
+                $stepIdx++
+                $pkgTemp = Join-Path $tempCabs ("pkg_$stepIdx")
+                New-Item -ItemType Directory -Path $pkgTemp -Force | Out-Null
                 Write-Host "       Розпакування $($msu.Name)..." -ForegroundColor Gray
-                & expand.exe -f:* $msu.FullName $tempCabs | Out-Null
-            }
-            $ssuCabs = Get-ChildItem -Path $tempCabs -Filter "SSU-*.cab" -ErrorAction SilentlyContinue
-            foreach ($ssu in $ssuCabs) {
-                Write-Host "       Встановлення SSU: $($ssu.Name)..." -ForegroundColor Yellow
-                & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($ssu.FullName)"
-                if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення SSU ($($ssu.Name))" }
-            }
-            $lcuCabs = Get-ChildItem -Path $tempCabs -Filter "*.cab" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^SSU-|^WSUSSCAN' }
-            foreach ($lcu in $lcuCabs) {
-                Write-Host "       Встановлення LCU: $($lcu.Name)..." -ForegroundColor Yellow
-                & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($lcu.FullName)"
-                if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення LCU ($($lcu.Name))" }
+                & expand.exe -f:* $msu.FullName $pkgTemp | Out-Null
+
+                $ssuCabs = Get-ChildItem -Path $pkgTemp -Filter "SSU-*.cab" -ErrorAction SilentlyContinue
+                foreach ($ssu in $ssuCabs) {
+                    Write-Host "       Встановлення SSU: $($ssu.Name)..." -ForegroundColor Yellow
+                    & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($ssu.FullName)"
+                    if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення SSU ($($ssu.Name))" }
+                }
+                $otherCabs = Get-ChildItem -Path $pkgTemp -Filter "*.cab" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^SSU-|^WSUSSCAN' }
+                foreach ($cab in $otherCabs) {
+                    Write-Host "       Встановлення пакета: $($cab.Name)..." -ForegroundColor Yellow
+                    & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($cab.FullName)"
+                    if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення ($($cab.Name))" }
+                }
             }
         } finally {
             Remove-Item -Path $tempCabs -Recurse -Force -ErrorAction SilentlyContinue

@@ -184,9 +184,9 @@ try {
         & reg.exe unload HKLM\MYW10_SYS | Out-Null
     }
 
-    # 5e. Очищення WinSxS (ResetBase)
-    Write-Host "    -> Очищення WinSxS (ResetBase)..." -ForegroundColor Cyan
-    & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase
+    # 5e. Безпечне очищення WinSxS (без /ResetBase, щоб уникнути 0x80073712 у Windows Update)
+    Write-Host "    -> Очищення WinSxS (StartComponentCleanup)..." -ForegroundColor Cyan
+    & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup
 
     # Збереження змін
     Write-Host "    -> Збереження install.wim..." -ForegroundColor Cyan

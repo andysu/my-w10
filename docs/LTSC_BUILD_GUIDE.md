@@ -31,7 +31,7 @@
      - розпаковує `.msu` і двоетапно інтегрує спочатку `SSU-*.cab`, потім `LCU` (`*.cab`);
      - додає драйвери `drivers\x86\`;
      - застосовує офлайн-твіки реєстру (`AllowTelemetry=0`, `DODownloadMode=0`, `DisableWindowsConsumerFeatures=1`, `DiagTrack\Start=4`, `StartupDelayInMSec=0`);
-     - очищує `WinSxS` (`DISM /StartComponentCleanup /ResetBase`).
+     - очищує `WinSxS` (`DISM /StartComponentCleanup`, без `/ResetBase` для стабільної роботи подальшого Windows Update).
    - Зберігає `install.wim` і стискає його в `install.esd` (`/Compress:recovery`).
    - Копіює `scripts\post_install.ps1` у корінь ISO та в `sources\$OEM$\$1\post_install.ps1`, створює ярлик `Install_Apps.cmd` на спільному Робочому столі, а також зберігає резервну теку драйверів у `ISO_Files\drivers\`.
    - Збирає завантажувальний ISO (`BIOS + UEFI`) у `output\Win10_IoT_LTSC_2021_<arch>_<YYYY-MM>.iso` за допомогою `tools\oscdimg.exe`, обчислює `SHA256` і прибирає тимчасові `work\` та `mount\`.

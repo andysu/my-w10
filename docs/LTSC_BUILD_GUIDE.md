@@ -1,58 +1,72 @@
-# Посібник зі створення ультралегкої Windows 10 IoT Enterprise LTSC 2021 для Ventoy
+# Посібник з динамічного конструктора Windows 10 IoT Enterprise LTSC 2021 (`my-w10`)
 
-Цей посібник містить повну інформацію про автоматизоване створення власного оптимізованого завантажувального ISO-образу **Windows 10 IoT Enterprise LTSC 2021** (Build 19044) з інтегрованими оновленнями, .NET Framework 3.5, оптимізаціями для слабких процесорів та стисненням у формат ESD для мультизавантажувальної флешки **Ventoy**.
-
----
-
-## 1. Склад інструментів проєкту
-
-У робочій теці конструктора доступні такі готові інструменти:
-
-1. **`build_ltsc.cmd`** — головний повністю автономний скрипт збирання:
-   * **Автовизначення архітектури:** автоматично визначає `x86` (32-біт) чи `x64` (64-біт).
-   * **Розумна робота з даними проєкту:** якщо в папці вже є розпаковані файли, скрипт пропонує продовжити або розпакувати заново з чистого ISO. Якщо після попередньої збірки залишився `install.esd`, скрипт сам автоматично підтягне чистий `install.wim` для нового білду.
-   * **Двоетапна інтеграція оновлень:** автоматично розпаковує комбіновані `.msu` файли, першим ділом встановлює оновлення стеку обслуговування (**SSU**), а потім — накопичувальний пакет (**LCU**). Це виключає помилки `0x800f0823`.
-   * **Повне очищення WinSxS (`ResetBase`):** успішно видаляє всі старі компоненти, заощаджуючи ~1.5–2 ГБ.
-   * **Твіки реєстру:** вимикає телеметрію, DiagTrack, P2P-роздачу оновлень та прискорює завантаження на старих CPU.
-   * **Автоочищення після створення ISO:** після створення готового завантажувального образу для Ventoy скрипт ввічливо запитує, чи очистити важкі розпаковані файли (`ISO_Files` та `mount`), щоб звільнити 10–15 ГБ дискового простору.
-2. **`download_updates.cmd`** — завантажувач оновлень, який автоматично враховує розрядність образу (`x86` або `x64`).
-3. **`post_install.cmd` / `post_install.ps1`** — універсальний інтерактивний скрипт післявстановлювального налаштування з гнучким меню:
-   * **Інтерактивний вибір:** дозволяє обрати встановлення всього комплексу, тільки оптимізацію або налаштувати кожен пункт індивідуально (`[Y/N]`).
-   * **Комплекс оптимізації слабких ПК (`[2]`):**
-     * **Пам'ять і CPU:** вимикає `SysMain` (Superfetch), стиснення пам'яті `MemoryCompression`, налаштовує `SvcHostSplitThresholdInKB` під фактичний обсяг ОЗП (менше фонових процесів `svchost.exe`).
-     * **Диск і сховище:** вимикає запис `NTFS LastAccess`, гібернацію `hiberfil.sys` (економить 2–4 ГБ), зарезервоване сховище `Reserved Storage` через `DISM` (звільняє 7–10 ГБ), індексування пошуку `WSearch` (розвантажує повільні HDD), очищує кеш папок Провідника (`Bags`, `BagMRU`).
-     * **Інтерфейс та служби:** вимикає прозорість, анімацію вікон, `GameDVR`, прибирає затримки перетягування вікон і меню (`DragFullWindows=0`, `MenuShowDelay=200`, `UserPreferencesMask`, `KeyboardDelay=0`), переводить `MapsBroker`/`StorSvc` у `Manual` і вимикає `CscService`/`SharedAccess`.
-     * **Робоче середовище та браузер:** додає значки «Цей ПК» та «Мої файли» на Робочий стіл для всіх користувачів, вмикає автооновлення Windows Update + Microsoft Update (`IsContinuousInnovationOptedIn=1`) і налаштовує **Firefox** на використання легкого кодека **H.264** на YouTube (вимикає важкі AV1/VP9 через `policies.json`).
-   * **Телеметрія та приватність (`[10]`):**
-     * Вимикає служби `DiagTrack`, `dmwappushservice`, `WerSvc`, `lfsvc` (геолокація) та 7 діагностичних завдань у Планувальнику (`schtasks`).
-     * Блокує телеметрію (`AllowTelemetry=0`), Cortana, веб-пошук у меню «Пуск», `ConsumerFeatures`, `SoftLanding`, P2P-роздачу оновлень (`DODownloadMode=0`), журнал активності (`PublishUserActivities=0`, `UploadUserActivities=0`), геолокацію та автооновлення карт.
-     * Забороняє `WPBT` (`DisableWpbtExecution=1` — підкладання вендорського ПЗ з BIOS/UEFI), завантаження метаданих пристроїв з мережі, фонові UWP-програми (`GlobalUserDisabled=1`), рекламний ID, онлайн-розпізнавання мовлення, `TIPC`, автоматичне надсилання зразків у Defender та зайву персоналізацію/ярлики Edge.
-   * **Програмний комплекс (`[1]`, `[3]`–`[9]`):** `.NET Framework 3.5`, WinGet (автономне розгортання), **Windows Terminal**, Microsoft 365, PDF Viewer (Adobe Reader / SumatraPDF), 7-Zip, Mozilla Firefox (MSI), WPD.
-   * **Інтеграція в ISO та диск C:** копія скрипту зберігається в `LTSC_Project\ISO_Files\sources\$OEM$\$1\post_install.ps1`, автоматично копіюється в корінь диска `C:\` під час встановлення та запускається через ярлик `Install_Apps.cmd` на робочому столі.
-4. **`integrate_drivers.cmd`** — скрипт інтеграції дискових драйверів **Intel RST (`x86`)** у `boot.wim` (індекси `1` і `2`) та `install.esd` із перезбиранням ISO-образу. У `LTSC_Project\ISO_Files\drivers\` додатково збережено:
-   * розпакований драйвер `Intel_RST_14.8.18.1066_32bit_AHCI` (`iaAHCIC.inf`, `iaStorA.sys`, `iaStorF.sys`, сертифікат `Win-RAID CA.cer` та `ImportCertificate.cmd`);
-   * оригінальний архів `Universal 32bit Intel RST(e) AHCI driver v14.8.18.1066 mod+signed by Fernando.rar` на випадок ручного встановлення або перевірки контролера на старому обладнанні.
-5. **`run_test_qemu.cmd`** — швидкий запуск тестової віртуальної машини **QEMU** (`3 ГБ RAM`, `2 CPU`, віртуальний диск `test_disk.qcow2` на `30 ГБ`) для перевірки зібраного `Win10_IoT_LTSC_2021_x86_Ventoy.iso`.
+Цей посібник описує структуру, процедуру роботи та повний перелік модифікацій динамічного конструктора **`my-w10`** для створення оптимізованого завантажувального ISO-образу **Windows 10 IoT Enterprise LTSC 2021 (`x86`, Build 19044)** під старі й слабкі ПК та мультизавантажувальну флешку **Ventoy**.
 
 ---
 
-## 2. Повний перелік модифікацій збірки
+## 1. Процедура збирання крок за кроком
 
-| Компонент / Етап | Що змінено | Навіщо (ефект для слабких ПК) |
-| :--- | :--- | :--- |
-| **Збирання ISO (`build_ltsc.cmd`)** | Інтеграція SSU + LCU, `ResetBase` WinSxS, стиснення в `install.esd` | Свіжі оновлення безпеки, економія ~1.5–2 ГБ і менший розмір образу для Ventoy |
-| **Дискові драйвери (`integrate_drivers.cmd`)** | Інтеграція Intel RST `x86` у `boot.wim` + `install.esd`, пакет `14.8.18.1066` у `drivers\` | Встановлення на старі ПК/ноутбуки з Intel AHCI/RAID без BSOD |
-| **Пам'ять і CPU (`post_install.ps1 [2]`)** | Вимкнення `SysMain`, `MemoryCompression`, `SvcHostSplitThresholdInKB` під RAM | Зменшення навантаження на CPU, менше процесів `svchost.exe` і витрат ОЗП |
-| **Диск і сховище (`post_install.ps1 [2]`)** | `LastAccess=1`, `powercfg /h off`, `ReservedStorage=Disabled`, `WSearch=Disabled`, очищення `Bags`/`BagMRU` | Звільнення 9–14 ГБ на диску, усунення 100% навантаження старих HDD |
-| **Інтерфейс та відео (`post_install.ps1 [2]`)** | Мінімальні візуальні ефекти, `DragFullWindows=0`, `MenuShowDelay=200`, `GameDVR=0`, Firefox YouTube **H.264** | Плавний відгук UI та відтворення YouTube без фризів від AV1/VP9 |
-| **Зручність і оновлення (`post_install.ps1 [2]`)** | Значки «Цей ПК» та «Мої файли», Windows Update + Microsoft Update (`IsContinuousInnovationOptedIn=1`) | Звичний Робочий стіл і автоматичне отримання актуальних патчів |
-| **Приватність (`post_install.ps1 [10]`)** | Вимкнення `DiagTrack`/`dmwappushservice`/`WerSvc`/`lfsvc`, `AllowTelemetry=0`, `WPBT=Disabled`, без фонових UWP та реклами | Мінімум фонового трафіку, менше телеметрії та стороннього ПЗ |
+1. **Запуск конструктора:**
+   - Встановіть/відкрийте **PowerShell** від імені **Адміністратора** та виконайте:
+     ```powershell
+     irm https://raw.githubusercontent.com/andysu/my-w10/main/start.ps1 | iex
+     ```
+   - Або запустіть локально `start.cmd` (з правами Адміністратора — `start.ps1` підвищить їх автоматично).
+2. **Розгортання робочої теки:**
+   - При запуску з мережі `start.ps1` створює робочу теку `C:\my-w10-builder` (або працює в поточній теці, якщо запущено з репозиторію), завантажує свіжу версію всіх скриптів, конфігів, драйверів і `tools\oscdimg.exe` з GitHub (`andysu/my-w10`).
+   - Створює робочі теки: `input_iso\`, `updates\`, `output\`, `tools\`, `work\`, `mount\`.
+3. **Надання оригінального ISO:**
+   - Скрипт перевіряє `input_iso\*.iso`. Якщо файлу ще немає, з'являється меню вибору:
+     - **`[1]`** відкрити `input_iso\` (покласти туди `.iso`) або перетягнути/ввести повний шлях до локального `.iso`;
+     - **`[2]`** вставити пряме посилання (**URL**), за яким конструктор сам викачає ISO у `input_iso\`.
+4. **Автоматичний пошук і завантаження оновлень безпеки (`scripts\fetch_updates.ps1`):**
+   - Автоматично звертається до **Microsoft Update Catalog**, знаходить найсвіжіше накопичувальне оновлення безпеки (`Cumulative Update for Windows 10 Version 21H2 for x86-based Systems`) та витягує пряме посилання на `.msu`.
+   - Перевіряє локальний кеш у `updates\` (за іменем і `KB`), щоб не завантажувати вже наявні файли повторно.
+5. **Єдиний конвеєр обробки образу (`scripts\build_pipeline.ps1`):**
+   - Перевіряє вільне місце на диску (рекомендовано `>= 15 ГБ`).
+   - Монтує та розпаковує ISO у `work\ISO_Files\`, прибирає `Read-Only`, за потреби конвертує вихідний `install.esd` у `install.wim` і визначає архітектуру (`x86`/`x64`).
+   - Інтегрує драйвери `drivers\x86\` у `boot.wim` (індекси `1` WinPE та `2` Setup).
+   - Монтує `install.wim` (індекс `1`) у `mount\` і за **один прохід**:
+     - вмикає `.NET Framework 3.5` із `sources\sxs`;
+     - розпаковує `.msu` і двоетапно інтегрує спочатку `SSU-*.cab`, потім `LCU` (`*.cab`);
+     - додає драйвери `drivers\x86\`;
+     - застосовує офлайн-твіки реєстру (`AllowTelemetry=0`, `DODownloadMode=0`, `DisableWindowsConsumerFeatures=1`, `DiagTrack\Start=4`, `StartupDelayInMSec=0`);
+     - очищує `WinSxS` (`DISM /StartComponentCleanup /ResetBase`).
+   - Зберігає `install.wim` і стискає його в `install.esd` (`/Compress:recovery`).
+   - Копіює `scripts\post_install.ps1` у корінь ISO та в `sources\$OEM$\$1\post_install.ps1`, створює ярлик `Install_Apps.cmd` на спільному Робочому столі, а також зберігає резервну теку драйверів у `ISO_Files\drivers\`.
+   - Збирає завантажувальний ISO (`BIOS + UEFI`) у `output\Win10_IoT_LTSC_2021_<arch>_<YYYY-MM>.iso` за допомогою `tools\oscdimg.exe`, обчислює `SHA256` і прибирає тимчасові `work\` та `mount\`.
+6. **Післявстановлювальне налаштування на цільовому ПК (`C:\post_install.ps1`):**
+   - Після першого запуску Windows відкрийте ярлик `Install_Apps.cmd` на Робочому столі й оберіть потрібні оптимізації та програми.
 
 ---
 
-## 2. Як зібрати систему: всього 3 прості дії
+## 2. Склад компонентів репозиторію
 
-1. Покладіть оригінальний ISO-образ Windows 10 LTSC у теку `input_iso\` робочої теки конструктора.
-2. (За бажанням) покладіть файли оновлень `.msu` у папку `LTSC_Project\updates\` (або запустіть `download_updates.cmd`).
-3. Запустіть `build_ltsc.cmd` від імені **Адміністратора**.
-   Скрипт зробить усе автоматично і наприкінці запропонує очистити важкі тимчасові файли.
+| Шлях | Призначення |
+| :--- | :--- |
+| `start.ps1` / `start.cmd` | Динамічний завантажувач із GitHub, підготовка тек, вибір/завантаження ISO, оркестрація конвеєра |
+| `config/build.json` | Базові параметри збірки (`githubUser`, `targetArch`, `windowsVersion`, `appsMode`) |
+| `scripts/fetch_tools.ps1` | Перевірка `tools\oscdimg.exe` та дозавантаження з GitHub за потреби |
+| `scripts/fetch_updates.ps1` | Пошук і завантаження актуальних `.msu` оновлень безпеки з Microsoft Update Catalog |
+| `scripts/build_pipeline.ps1` | Повний цикл розпакування ISO, DISM, драйверів, офлайн-твіків, ESD та `oscdimg.exe` |
+| `scripts/post_install.ps1` | Інтерактивне налаштування системи, оптимізації слабких ПК, приватність і встановлення софту |
+| `drivers/x86/Intel_RST_14.8.18.1066_32bit_AHCI/` | Модифікований підписаний драйвер Intel RST `x86` (`iaAHCIC.inf`, `iaStorA.sys`, `iaStorF.sys`, сертифікат `Win-RAID CA.cer`) |
+| `tools/oscdimg.exe` | Утиліта створення завантажувального ISO (`BIOS + UEFI`) |
+
+---
+
+## 3. Повний перелік оптимізацій та модифікацій
+
+### Оптимізації системи (`post_install.ps1` — розділ `[2]`)
+* **Пам'ять і CPU:** вимикає `SysMain` (Superfetch), стиснення пам'яті `MemoryCompression`, налаштовує `SvcHostSplitThresholdInKB` під фактичний обсяг ОЗП (`Win32_PhysicalMemory`) для зменшення кількості процесів `svchost.exe`.
+* **Диск і сховище:** вимикає запис `NTFS LastAccess`, гібернацію (`powercfg /h off`, видалення `hiberfil.sys`), зарезервоване сховище (`ReservedStorage=Disabled` через `DISM`, звільняє 7–10 ГБ), індексування пошуку `WSearch` (розвантажує повільні HDD), очищує кеш папок Провідника (`Bags`, `BagMRU`).
+* **Інтерфейс та служби:** вимикає прозорість, анімацію вікон (`MinAnimate="0"`), `GameDVR`, прибирає затримки перетягування вікон і меню (`DragFullWindows="0"`, `MenuShowDelay="200"`, `UserPreferencesMask`, `KeyboardDelay="0"`), переводить `MapsBroker`/`StorSvc` у `Manual` і вимикає `CscService`/`SharedAccess`.
+* **Робоче середовище та браузер:** додає значки «Цей ПК» та «Мої файли» на Робочий стіл для всіх користувачів, вмикає Windows Update + Microsoft Update (`IsContinuousInnovationOptedIn=1`) і налаштовує **Firefox** на легкий кодек **H.264** на YouTube (вимикає важкі AV1/VP9 через `policies.json`).
+
+### Телеметрія та приватність (`post_install.ps1` — розділ `[10]`)
+* Вимикає служби `DiagTrack`, `dmwappushservice`, `WerSvc`, `lfsvc` (геолокація) та 7 діагностичних завдань у Планувальнику (`schtasks`).
+* Блокує телеметрію (`AllowTelemetry=0`), Cortana, веб-пошук у меню «Пуск», `ConsumerFeatures`, `SoftLanding`, P2P-роздачу оновлень (`DODownloadMode=0`), журнал активності (`PublishUserActivities=0`, `UploadUserActivities=0`), геолокацію (`ConsentStore\location="Deny"`) та автооновлення карт.
+* Забороняє `WPBT` (`DisableWpbtExecution=1` — підкладання вендорського ПЗ з BIOS/UEFI), завантаження метаданих пристроїв з мережі, фонові UWP-програми (`GlobalUserDisabled=1`), рекламний ID, онлайн-розпізнавання мовлення, `TIPC`, автоматичне надсилання зразків у Defender (`SubmitSamplesConsent=2`) та зайву персоналізацію/ярлики Edge.
+
+### Програмний комплекс (`post_install.ps1` — розділи `[1]`, `[3]`–`[9]`)
+* `.NET Framework 3.5`, **WinGet** (автономне розгортання), **Windows Terminal**, Microsoft 365, PDF Viewer (Adobe Reader / SumatraPDF), 7-Zip, Mozilla Firefox (MSI), WPD.

@@ -106,16 +106,53 @@ $isoFile = Get-ChildItem -Path $inputIsoDir -Filter "*.iso" -ErrorAction Silentl
 
 while (-not $isoFile) {
     Write-Host "    [!] У теці $inputIsoDir ще немає файлу *.iso!" -ForegroundColor Yellow
-    Write-Host "    Будь ласка, покладіть оригінальний ISO Windows 10 LTSC у теку:" -ForegroundColor White
-    Write-Host "      $inputIsoDir" -ForegroundColor Green
+    Write-Host "    Оберіть спосіб надати оригінальний ISO Windows 10 LTSC:" -ForegroundColor White
+    Write-Host "      [1] Покласти ISO у $inputIsoDir (або ввести/перетягнути шлях до файлу)" -ForegroundColor Green
+    Write-Host "      [2] Завантажити ISO за прямим посиланням (URL)" -ForegroundColor Cyan
+    Write-Host "      [Q] Вихід" -ForegroundColor Gray
     Write-Host ""
-    try { Start-Process explorer.exe -ArgumentList "`"$inputIsoDir`"" } catch {}
-    $manualPath = Read-Host "Покладіть ISO у теку та натисніть Enter (або введіть повний шлях до .iso)"
-    if (-not [string]::IsNullOrWhiteSpace($manualPath)) {
-        $manualPath = $manualPath.Trim('"').Trim("'")
-        if (Test-Path $manualPath -PathType Leaf) {
-            $isoFile = Get-Item $manualPath
-            break
+    $isoChoice = (Read-Host "Ваш вибір (1/2/Q)").Trim()
+
+    if ($isoChoice -match '^(q|Q)$') {
+        Write-Host "Роботу скасовано користувачем." -ForegroundColor Yellow
+        exit 0
+    } elseif ($isoChoice -eq "2") {
+        $isoUrl = (Read-Host "Вставте прямий URL на .iso").Trim('"').Trim("'")
+        if (-not [string]::IsNullOrWhiteSpace($isoUrl)) {
+            try {
+                $uri = [Uri]$isoUrl
+                $dlName = [System.IO.Path]::GetFileName($uri.AbsolutePath)
+                if ([string]::IsNullOrWhiteSpace($dlName) -or $dlName -notmatch '\.iso$') {
+                    $dlName = "source_win10_ltsc.iso"
+                }
+                $dlDest = Join-Path $inputIsoDir $dlName
+                Write-Host "    -> Завантаження $dlName у $inputIsoDir..." -ForegroundColor Cyan
+                if (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue) {
+                    try {
+                        Start-BitsTransfer -Source $isoUrl -Destination $dlDest -DisplayName "my-w10: $dlName" -ErrorAction Stop
+                    } catch {
+                        Invoke-WebRequest -Uri $isoUrl -OutFile $dlDest -UseBasicParsing -TimeoutSec 1800
+                    }
+                } else {
+                    Invoke-WebRequest -Uri $isoUrl -OutFile $dlDest -UseBasicParsing -TimeoutSec 1800
+                }
+                if (Test-Path $dlDest -PathType Leaf) {
+                    $isoFile = Get-Item $dlDest
+                    break
+                }
+            } catch {
+                Write-Host "    [ПОМИЛКА] Не вдалося завантажити ISO: $($_.Exception.Message)" -ForegroundColor Red
+            }
+        }
+    } else {
+        try { Start-Process explorer.exe -ArgumentList "`"$inputIsoDir`"" } catch {}
+        $manualPath = Read-Host "Покладіть ISO у теку та натисніть Enter (або перетягніть .iso сюди)"
+        if (-not [string]::IsNullOrWhiteSpace($manualPath)) {
+            $manualPath = $manualPath.Trim('"').Trim("'")
+            if (Test-Path $manualPath -PathType Leaf) {
+                $isoFile = Get-Item $manualPath
+                break
+            }
         }
     }
     $isoFile = Get-ChildItem -Path $inputIsoDir -Filter "*.iso" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1

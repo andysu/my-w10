@@ -5,13 +5,11 @@
     Може запускатися як локально (.\start.ps1), так і безпосередньо з GitHub:
     irm https://raw.githubusercontent.com/andysu/my-w10/main/start.ps1 | iex
 #>
-param(
-    [string]$GithubUser = "andysu",
-    [string]$GithubRepo = "my-w10",
-    [string]$GithubBranch = "main",
-    [string]$WorkDir = "",
-    [switch]$SkipRepoSync
-)
+if (-not $GithubUser)   { $GithubUser = "andysu" }
+if (-not $GithubRepo)   { $GithubRepo = "my-w10" }
+if (-not $GithubBranch) { $GithubBranch = "main" }
+if (-not $WorkDir)      { $WorkDir = "" }
+if (-not (Get-Variable -Name SkipRepoSync -ErrorAction SilentlyContinue)) { $SkipRepoSync = $false }
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8

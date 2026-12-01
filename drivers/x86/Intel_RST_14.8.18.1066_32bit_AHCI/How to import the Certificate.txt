@@ -1,0 +1,10 @@
+Important advice:
+Don't forget to import the Win-RAID CA Certificate before going to install any of my mod+signed driver. This has only to be done once!
+
+Procedure:
+1. Run the Windows Explorer and copy the driverpack folder named "Win-RAID CA Certificate" into the root of drive C: or drive D:.
+2. Right-click onto the file named "ImportCertificate.cmd" and choose the option "Run as Admin".   
+3. Type the letter "y" (means "Yes", you agree) and press the "Enter" key of your keyboard.
+4. Now you should see, that the Win-RAID CA Certificate has been successfully imported to the registry of your OS.
+5. After having pressed any key the command window will disappear.
+6. If you want, you can now delete the folder named "Win-RAID CA Certificate" (it is not needed anymore). 

@@ -1,0 +1,253 @@
+﻿param(
+    [Parameter(Mandatory = $true)]
+    [string]$WorkDir,
+    [Parameter(Mandatory = $true)]
+    [string]$IsoPath,
+    [string]$TargetArch = "x86",
+    [switch]$KeepWork
+)
+
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+$workRoot   = Join-Path $WorkDir "work"
+$isoDir     = Join-Path $workRoot "ISO_Files"
+$sxsDir     = Join-Path $workRoot "sxs"
+$mountDir   = Join-Path $WorkDir "mount"
+$updatesDir = Join-Path $WorkDir "updates"
+$toolsDir   = Join-Path $WorkDir "tools"
+$outputDir  = Join-Path $WorkDir "output"
+$oscdimg    = Join-Path $toolsDir "oscdimg.exe"
+
+if (-not (Test-Path $IsoPath)) { throw "ISO файл не знайдено: $IsoPath" }
+if (-not (Test-Path $oscdimg)) { throw "Не знайдено oscdimg.exe: $oscdimg" }
+
+# 1. Перевірка вільного місця (мінімум 15 ГБ)
+$driveRoot = [System.IO.Path]::GetPathRoot((Resolve-Path $WorkDir).Path)
+$driveInfo = Get-PSDrive -Name $driveRoot.TrimEnd(':\') -ErrorAction SilentlyContinue
+if ($driveInfo -and ($driveInfo.Free / 1GB) -lt 15) {
+    Write-Host "    [УВАГА] На диску $driveRoot менше 15 ГБ вільного місця ($([math]::Round($driveInfo.Free / 1GB, 1)) ГБ)." -ForegroundColor Yellow
+}
+
+# Підготовка чистих робочих тек
+foreach ($d in @($workRoot, $mountDir)) {
+    if (Test-Path $d) { Remove-Item -Path $d -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Path $d -Force | Out-Null
+}
+New-Item -ItemType Directory -Path $isoDir -Force | Out-Null
+New-Item -ItemType Directory -Path $sxsDir -Force | Out-Null
+New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
+
+# 2. Розпакування вихідного ISO
+Write-Host "    -> Монтування та розпакування ISO: $IsoPath" -ForegroundColor Cyan
+$mountedIso = $null
+try {
+    $mountedIso = Mount-DiskImage -ImagePath $IsoPath -StorageType ISO -PassThru
+    $vol = $mountedIso | Get-Volume
+    $driveLetter = $vol.DriveLetter
+    if (-not $driveLetter) { throw "Не вдалося отримати літеру змонтованого ISO." }
+
+    & robocopy.exe "$($driveLetter):\" $isoDir /E /R:1 /W:1 /NFL /NDL /NP /MT:8 | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Помилка robocopy при копіюванні ISO (код $LASTEXITCODE)." }
+
+    $isoSxs = "$($driveLetter):\sources\sxs"
+    if (Test-Path $isoSxs) {
+        & robocopy.exe $isoSxs $sxsDir /E /R:1 /W:1 /NFL /NDL /NP | Out-Null
+    }
+} finally {
+    if ($mountedIso) {
+        Dismount-DiskImage -ImagePath $IsoPath -ErrorAction SilentlyContinue | Out-Null
+    }
+}
+
+# Зняття атрибутів Read-Only
+Get-ChildItem -Path $isoDir -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+    try { $_.Attributes = $_.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly) } catch {}
+}
+
+$wimFile = Join-Path $isoDir "sources\install.wim"
+$esdFile = Join-Path $isoDir "sources\install.esd"
+$bootWim = Join-Path $isoDir "sources\boot.wim"
+
+# Якщо у вихідному ISO install.esd — експортуємо у install.wim
+if (-not (Test-Path $wimFile) -and (Test-Path $esdFile)) {
+    Write-Host "    -> Конвертація вихідного install.esd у install.wim..." -ForegroundColor Gray
+    & dism.exe /Export-Image /SourceImageFile:"$esdFile" /SourceIndex:1 /DestinationImageFile:"$wimFile" /Compress:max
+    if ($LASTEXITCODE -ne 0) { throw "Помилка експорту install.esd -> install.wim" }
+    Remove-Item -Path $esdFile -Force -ErrorAction SilentlyContinue
+}
+if (-not (Test-Path $wimFile)) { throw "Не знайдено install.wim у розпакованому ISO." }
+
+# 3. Визначення архітектури образу
+$wimInfo = (& dism.exe /Get-WimInfo /WimFile:"$wimFile" /Index:1) -join "`n"
+$detectedArch = $TargetArch
+if ($wimInfo -match 'Architecture\s*:\s*(\S+)') {
+    $rawArch = $matches[1].Trim().ToLowerInvariant()
+    if ($rawArch -in @("amd64", "x64", "9")) { $detectedArch = "x64" }
+    elseif ($rawArch -in @("x86", "0")) { $detectedArch = "x86" }
+}
+Write-Host "    [OK] Архітектура образу: $detectedArch" -ForegroundColor Green
+
+$driversArchDir = Join-Path $WorkDir "drivers\$detectedArch"
+$hasDrivers = (Test-Path $driversArchDir) -and (@(Get-ChildItem -Path $driversArchDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
+
+& dism.exe /Cleanup-Wim | Out-Null
+
+# 4. Інтеграція драйверів у boot.wim (індекси 1 і 2)
+if ($hasDrivers -and (Test-Path $bootWim)) {
+    Write-Host "    -> Інтеграція драйверів ($detectedArch) у boot.wim..." -ForegroundColor Cyan
+    foreach ($idx in @(1, 2)) {
+        $bootMounted = $false
+        try {
+            & dism.exe /Mount-Wim /WimFile:"$bootWim" /Index:$idx /MountDir:"$mountDir"
+            if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати boot.wim індекс $idx" }
+            $bootMounted = $true
+
+            & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
+            if ($LASTEXITCODE -ne 0) { throw "Помилка додавання драйверів у boot.wim індекс $idx" }
+
+            & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Commit
+            if ($LASTEXITCODE -ne 0) { throw "Помилка збереження boot.wim індекс $idx" }
+            $bootMounted = $false
+        } finally {
+            if ($bootMounted) {
+                & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Discard | Out-Null
+            }
+        }
+    }
+}
+
+# 5. Основна обробка install.wim за одне монтування
+Write-Host "    -> Монтування install.wim (індекс 1)..." -ForegroundColor Cyan
+$wimMounted = $false
+try {
+    & dism.exe /Mount-Wim /WimFile:"$wimFile" /Index:1 /MountDir:"$mountDir"
+    if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати install.wim!" }
+    $wimMounted = $true
+
+    # 5a. .NET Framework 3.5
+    if ((Get-ChildItem -Path $sxsDir -Filter "*.cab" -ErrorAction SilentlyContinue).Count -gt 0) {
+        Write-Host "    -> Інтеграція .NET Framework 3.5..." -ForegroundColor Cyan
+        & dism.exe /Image:"$mountDir" /Enable-Feature /FeatureName:NetFx3 /All /Source:"$sxsDir" /LimitAccess
+        if ($LASTEXITCODE -ne 0) { Write-Host "    [УВАГА] NetFx3 завершився з кодом $LASTEXITCODE" -ForegroundColor Yellow }
+    }
+
+    # 5b. Двоетапна інтеграція оновлень (SSU -> LCU)
+    $msuFiles = Get-ChildItem -Path $updatesDir -Filter "*.msu" -ErrorAction SilentlyContinue
+    if ($msuFiles.Count -gt 0) {
+        Write-Host "    -> Розпакування та інтеграція оновлень безпеки..." -ForegroundColor Cyan
+        $tempCabs = Join-Path $workRoot "_temp_cabs"
+        New-Item -ItemType Directory -Path $tempCabs -Force | Out-Null
+        try {
+            foreach ($msu in $msuFiles) {
+                Write-Host "       Розпакування $($msu.Name)..." -ForegroundColor Gray
+                & expand.exe -f:* $msu.FullName $tempCabs | Out-Null
+            }
+            $ssuCabs = Get-ChildItem -Path $tempCabs -Filter "SSU-*.cab" -ErrorAction SilentlyContinue
+            foreach ($ssu in $ssuCabs) {
+                Write-Host "       Встановлення SSU: $($ssu.Name)..." -ForegroundColor Yellow
+                & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($ssu.FullName)"
+                if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення SSU ($($ssu.Name))" }
+            }
+            $lcuCabs = Get-ChildItem -Path $tempCabs -Filter "*.cab" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^SSU-|^WSUSSCAN' }
+            foreach ($lcu in $lcuCabs) {
+                Write-Host "       Встановлення LCU: $($lcu.Name)..." -ForegroundColor Yellow
+                & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($lcu.FullName)"
+                if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення LCU ($($lcu.Name))" }
+            }
+        } finally {
+            Remove-Item -Path $tempCabs -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # 5c. Інтеграція драйверів у install.wim
+    if ($hasDrivers) {
+        Write-Host "    -> Інтеграція драйверів ($detectedArch) у install.wim..." -ForegroundColor Cyan
+        & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
+    }
+
+    # 5d. Офлайн-твіки реєстру
+    Write-Host "    -> Застосування офлайн-твіків реєстру..." -ForegroundColor Cyan
+    $hiveSw = Join-Path $mountDir "Windows\System32\config\SOFTWARE"
+    $hiveSys = Join-Path $mountDir "Windows\System32\config\SYSTEM"
+    & reg.exe load HKLM\MYW10_SW "$hiveSw" | Out-Null
+    & reg.exe load HKLM\MYW10_SYS "$hiveSys" | Out-Null
+    try {
+        & reg.exe add "HKLM\MYW10_SW\Policies\Microsoft\Windows\DataCollection" /v AllowTelemetry /t REG_DWORD /d 0 /f | Out-Null
+        & reg.exe add "HKLM\MYW10_SW\Policies\Microsoft\Windows\DeliveryOptimization" /v DODownloadMode /t REG_DWORD /d 0 /f | Out-Null
+        & reg.exe add "HKLM\MYW10_SW\Policies\Microsoft\Windows\CloudContent" /v DisableWindowsConsumerFeatures /t REG_DWORD /d 1 /f | Out-Null
+        & reg.exe add "HKLM\MYW10_SYS\ControlSet001\Services\DiagTrack" /v Start /t REG_DWORD /d 4 /f | Out-Null
+        & reg.exe add "HKLM\MYW10_SW\Microsoft\Windows\CurrentVersion\Explorer\Serialize" /v StartupDelayInMSec /t REG_DWORD /d 0 /f | Out-Null
+    } finally {
+        [gc]::Collect()
+        & reg.exe unload HKLM\MYW10_SW | Out-Null
+        & reg.exe unload HKLM\MYW10_SYS | Out-Null
+    }
+
+    # 5e. Очищення WinSxS (ResetBase)
+    Write-Host "    -> Очищення WinSxS (ResetBase)..." -ForegroundColor Cyan
+    & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase
+
+    # Збереження змін
+    Write-Host "    -> Збереження install.wim..." -ForegroundColor Cyan
+    & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Commit
+    if ($LASTEXITCODE -ne 0) { throw "Помилка збереження install.wim" }
+    $wimMounted = $false
+} finally {
+    if ($wimMounted) {
+        & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Discard | Out-Null
+    }
+}
+
+# 6. Стиснення install.wim -> install.esd
+Write-Host "    -> Конвертація install.wim в install.esd (/compress:recovery)..." -ForegroundColor Cyan
+& dism.exe /Export-Image /SourceImageFile:"$wimFile" /SourceIndex:1 /DestinationImageFile:"$esdFile" /Compress:recovery
+if ($LASTEXITCODE -ne 0) { throw "Помилка конвертації install.wim -> install.esd" }
+Remove-Item -Path $wimFile -Force -ErrorAction SilentlyContinue
+
+# 7. Інтеграція post_install.ps1, ярлика Install_Apps.cmd та резервної теки драйверів
+$postInstallSrc = Join-Path $WorkDir "scripts\post_install.ps1"
+if (Test-Path $postInstallSrc) {
+    Copy-Item -Path $postInstallSrc -Destination (Join-Path $isoDir "post_install.ps1") -Force
+    $oemRoot = Join-Path $isoDir 'sources\$OEM$\$1'
+    $oemDesktop = Join-Path $oemRoot 'Users\Public\Desktop'
+    New-Item -ItemType Directory -Path $oemDesktop -Force | Out-Null
+    Copy-Item -Path $postInstallSrc -Destination (Join-Path $oemRoot "post_install.ps1") -Force
+
+    $launcherCmd = @(
+        "@echo off",
+        "net session >nul 2>&1 || (powershell -NoProfile -Command `"Start-Process '%~f0' -Verb RunAs`" & exit /b)",
+        "powershell -NoProfile -ExecutionPolicy Bypass -File `"C:\post_install.ps1`""
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText((Join-Path $oemDesktop "Install_Apps.cmd"), $launcherCmd, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+if ($hasDrivers) {
+    $isoDriversDir = Join-Path $isoDir "drivers"
+    New-Item -ItemType Directory -Path $isoDriversDir -Force | Out-Null
+    Copy-Item -Path (Join-Path $driversArchDir "*") -Destination $isoDriversDir -Recurse -Force
+}
+
+# 8. Збирання фінального ISO
+$stamp = (Get-Date).ToString("yyyy-MM")
+$outIso = Join-Path $outputDir "Win10_IoT_LTSC_2021_${detectedArch}_${stamp}.iso"
+$etfsboot = Join-Path $isoDir "boot\etfsboot.com"
+$efisys   = Join-Path $isoDir "efi\microsoft\boot\efisys.bin"
+
+Write-Host "    -> Генерація завантажувального ISO: $outIso" -ForegroundColor Cyan
+& $oscdimg -m -o -u2 -udfver102 "-bootdata:2#p0,e,b$etfsboot#pEF,e,b$efisys" $isoDir $outIso
+if ($LASTEXITCODE -ne 0) { throw "Помилка oscdimg.exe (код $LASTEXITCODE)" }
+
+$hash = (Get-FileHash -Path $outIso -Algorithm SHA256).Hash
+Write-Host ""
+Write-Host "=========================================================================" -ForegroundColor Cyan
+Write-Host "                    ЗБІРКУ УСПІШНО ЗАВЕРШЕНО!                            " -ForegroundColor Green
+Write-Host "=========================================================================" -ForegroundColor Cyan
+Write-Host "Готовий ISO: $outIso" -ForegroundColor White
+Write-Host "SHA256     : $hash" -ForegroundColor Gray
+
+if (-not $KeepWork) {
+    Write-Host "-> Очищення тимчасових тек work та mount..." -ForegroundColor Gray
+    Remove-Item -Path $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path $mountDir -Recurse -Force -ErrorAction SilentlyContinue
+}

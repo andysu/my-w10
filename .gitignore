@@ -1,0 +1,7 @@
+input_iso/
+updates/
+output/
+work/
+mount/
+*.iso
+*.qcow2

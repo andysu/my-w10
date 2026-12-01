@@ -1,0 +1,147 @@
+﻿param(
+    [string]$TargetDir = "updates",
+    [string]$Arch = "x86",
+    [string]$WindowsVersion = "21H2",
+    [switch]$IncludePreview,
+    [switch]$CheckOnly
+)
+
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+if (-not (Test-Path $TargetDir)) {
+    New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
+}
+
+$archNorm = if ($Arch -match "86|32") { "x86" } else { "x64" }
+$headers = @{
+    "User-Agent" = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+}
+
+function Find-LatestCatalogUpdate {
+    param(
+        [string]$Query,
+        [string]$Label,
+        [switch]$AllowPreview
+    )
+
+    $searchUrl = "https://www.catalog.update.microsoft.com/Search.aspx?q=" + [Uri]::EscapeDataString($Query)
+    $resp = Invoke-WebRequest -Uri $searchUrl -Headers $headers -UseBasicParsing -TimeoutSec 30
+    $html = $resp.Content
+
+    # Шукаємо рядки таблиці оновлень: <tr id="<guid>_R..."> ... </tr>
+    $rowMatches = [regex]::Matches($html, '<tr[^>]+id="([0-9a-fA-F-]{36})_R\d+"[^>]*>(.*?)</tr>', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+    $candidates = @()
+
+    foreach ($m in $rowMatches) {
+        $uid = $m.Groups[1].Value
+        $rowHtml = $m.Groups[2].Value
+
+        $titleMatch = [regex]::Match($rowHtml, 'goToDetails\(["'']' + $uid + '["'']\)[^>]*>\s*(.*?)\s*</a>', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+        if (-not $titleMatch.Success) { continue }
+        $title = [System.Net.WebUtility]::HtmlDecode(($titleMatch.Groups[1].Value -replace '<[^>]+>', '').Trim())
+
+        if (-not $AllowPreview -and $title -match '\bPreview\b') { continue }
+        if ($title -match '\bDynamic\b') { continue }
+
+        # Витягуємо дату з колонки таблиці або з префіксу YYYY-MM у назві
+        $parsedDate = [datetime]::MinValue
+        $dateMatch = [regex]::Match($rowHtml, '(\d{1,2}/\d{1,2}/\d{4})|(\d{4}\.\d{2}\.\d{2})')
+        if ($dateMatch.Success) {
+            [void][datetime]::TryParseExact($dateMatch.Value, @("M/d/yyyy", "MM/dd/yyyy", "yyyy.MM.dd"), [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsedDate)
+        }
+        if ($parsedDate -eq [datetime]::MinValue -and $title -match '^(\d{4})-(\d{2})\b') {
+            $parsedDate = [datetime]::new([int]$matches[1], [int]$matches[2], 1)
+        }
+
+        $kbMatch = [regex]::Match($title, '(KB\d{6,8})')
+        $kb = if ($kbMatch.Success) { $kbMatch.Groups[1].Value } else { "" }
+
+        $candidates += [PSCustomObject]@{
+            UpdateId = $uid
+            Title    = $title
+            KB       = $kb
+            Date     = $parsedDate
+            Label    = $Label
+        }
+    }
+
+    if ($candidates.Count -eq 0) { return $null }
+    return ($candidates | Sort-Object Date -Descending | Select-Object -First 1)
+}
+
+function Get-CatalogDownloadUrls {
+    param([string]$UpdateId)
+
+    $bodyObj = "[{`"size`":0,`"languages`":`"`",`"uidInfo`":`"$UpdateId`",`"updateID`":`"$UpdateId`"}]"
+
+    $postBody = "updateIDs=" + [Uri]::EscapeDataString($bodyObj)
+    $resp = Invoke-WebRequest -Uri "https://www.catalog.update.microsoft.com/DownloadDialog.aspx" -Method Post -Body $postBody -ContentType "application/x-www-form-urlencoded" -Headers $headers -UseBasicParsing -TimeoutSec 30
+
+    $urlMatches = [regex]::Matches($resp.Content, "https?://[^\s'""<>]+\.(?:msu|cab)")
+    $urls = @()
+    foreach ($um in $urlMatches) {
+        $urls += $um.Value
+    }
+    return ($urls | Select-Object -Unique)
+}
+
+$queries = @(
+    @{ Label = "LCU (Windows 10 $WindowsVersion $archNorm)"; Query = "Cumulative Update for Windows 10 Version $WindowsVersion for $archNorm-based Systems" },
+    @{ Label = ".NET 3.5/4.8 ($WindowsVersion $archNorm)"; Query = "Cumulative Update for .NET Framework 3.5 and 4.8 for Windows 10 Version $WindowsVersion for $archNorm" }
+)
+
+$foundAny = $false
+foreach ($q in $queries) {
+    Write-Host "    -> Пошук: $($q.Label)..." -ForegroundColor Gray
+    try {
+        $item = Find-LatestCatalogUpdate -Query $q.Query -Label $q.Label -AllowPreview:$IncludePreview
+        if (-not $item) {
+            Write-Host "       [УВАГА] Не знайдено жодного запису в каталозі для: $($q.Query)" -ForegroundColor Yellow
+            continue
+        }
+        $foundAny = $true
+        Write-Host "       Знайдено: $($item.Title) [$($item.Date.ToString('yyyy-MM-dd'))]" -ForegroundColor Cyan
+
+        $urls = Get-CatalogDownloadUrls -UpdateId $item.UpdateId
+        if (-not $urls -or $urls.Count -eq 0) {
+            Write-Host "       [УВАГА] Не вдалося отримати пряме посилання на завантаження." -ForegroundColor Yellow
+            continue
+        }
+
+        foreach ($u in $urls) {
+            $fileName = [System.IO.Path]::GetFileName(([Uri]$u).AbsolutePath)
+            $destPath = Join-Path $TargetDir $fileName
+            $existingByKb = if ($item.KB) { Get-ChildItem -Path $TargetDir -Filter "*$($item.KB.ToLowerInvariant())*" -ErrorAction SilentlyContinue } else { $null }
+
+            if ((Test-Path $destPath) -or $existingByKb) {
+                Write-Host "       [OK] Уже завантажено в кеші: $fileName" -ForegroundColor Green
+                continue
+            }
+
+            if ($CheckOnly) {
+                Write-Host "       [CHECK] Пряме посилання: $u" -ForegroundColor Green
+                continue
+            }
+
+            Write-Host "       -> Завантаження $fileName..." -ForegroundColor Gray
+            if (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue) {
+                try {
+                    Start-BitsTransfer -Source $u -Destination $destPath -DisplayName "my-w10: $fileName" -ErrorAction Stop
+                } catch {
+                    Invoke-WebRequest -Uri $u -OutFile $destPath -UseBasicParsing -TimeoutSec 600
+                }
+            } else {
+                Invoke-WebRequest -Uri $u -OutFile $destPath -UseBasicParsing -TimeoutSec 600
+            }
+            Write-Host "       [OK] Збережено: $destPath" -ForegroundColor Green
+        }
+    } catch {
+        Write-Host "       [УВАГА] Помилка запиту до Microsoft Update Catalog: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+if (-not $foundAny) {
+    Write-Host "    [INFO] Використовуватимуться локальні .msu/.cab файли, якщо вони є в $TargetDir." -ForegroundColor Yellow
+}

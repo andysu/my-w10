@@ -1,0 +1,10 @@
+{
+  "githubUser": "andysu",
+  "githubRepo": "my-w10",
+  "githubBranch": "main",
+  "defaultWorkDir": "C:\\my-w10-builder",
+  "targetArch": "x86",
+  "windowsVersion": "21H2",
+  "appsMode": "online",
+  "outputIsoPrefix": "Win10_IoT_LTSC_2021"
+}

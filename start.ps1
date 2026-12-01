@@ -104,18 +104,37 @@ Write-Host "[3/5] Пошук оригінального ISO Windows 10 LTSC..." 
 $inputIsoDir = Join-Path $WorkDir "input_iso"
 $isoFile = Get-ChildItem -Path $inputIsoDir -Filter "*.iso" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
 
+$refIsoName = "uk-ua_windows_10_enterprise_ltsc_2021_x86_dvd_aa372ed6.iso"
+$refSha256  = "11AC3ECFA6A4B1DDE99A52A9AA4D12DB1EA976B40F20C08F04F412C49F6E2944"
+$refSha1    = "7D8FFA6AB46DC38A74D9F429C4CDEC74013FAFA4"
+
 while (-not $isoFile) {
     Write-Host "    [!] У теці $inputIsoDir ще немає файлу *.iso!" -ForegroundColor Yellow
     Write-Host "    Оберіть спосіб надати оригінальний ISO Windows 10 LTSC:" -ForegroundColor White
     Write-Host "      [1] Покласти ISO у $inputIsoDir (або ввести/перетягнути шлях до файлу)" -ForegroundColor Green
     Write-Host "      [2] Завантажити ISO за прямим посиланням (URL)" -ForegroundColor Cyan
+    Write-Host "      [3] Знайти оригінальний ISO за хешем (SHA256/SHA1) у браузері" -ForegroundColor Yellow
     Write-Host "      [Q] Вихід" -ForegroundColor Gray
     Write-Host ""
-    $isoChoice = (Read-Host "Ваш вибір (1/2/Q)").Trim()
+    Write-Host "    Еталон ($refIsoName):" -ForegroundColor DarkGray
+    Write-Host "      SHA256: $refSha256" -ForegroundColor DarkGray
+    Write-Host "      SHA1  : $refSha1" -ForegroundColor DarkGray
+    Write-Host ""
+    $isoChoice = (Read-Host "Ваш вибір (1/2/3/Q)").Trim()
 
     if ($isoChoice -match '^(q|Q)$') {
         Write-Host "Роботу скасовано користувачем." -ForegroundColor Yellow
         exit 0
+    } elseif ($isoChoice -eq "3") {
+        Write-Host ""
+        Write-Host "    Відкриваю пошук в інтернеті за хешем оригінального ISO..." -ForegroundColor Cyan
+        Write-Host "    SHA256: $refSha256" -ForegroundColor Green
+        Write-Host "    SHA1  : $refSha1" -ForegroundColor Green
+        try {
+            Start-Process ("https://www.google.com/search?q=" + $refSha256)
+            Start-Process ("https://www.google.com/search?q=" + $refSha1)
+        } catch {}
+        Write-Host ""
     } elseif ($isoChoice -eq "2") {
         $isoUrl = (Read-Host "Вставте прямий URL на .iso").Trim('"').Trim("'")
         if (-not [string]::IsNullOrWhiteSpace($isoUrl)) {
@@ -159,6 +178,13 @@ while (-not $isoFile) {
 }
 
 Write-Host "    [OK] Знайдено ISO: $($isoFile.FullName)" -ForegroundColor Green
+Write-Host "    -> Перевірка контрольної суми SHA256..." -ForegroundColor Gray
+$isoHash = (Get-FileHash -LiteralPath $isoFile.FullName -Algorithm SHA256).Hash
+if ($isoHash -eq $refSha256) {
+    Write-Host "    [OK] SHA256 збігається з оригінальним MSDN ISO ($refIsoName)!" -ForegroundColor Green
+} else {
+    Write-Host "    [INFO] SHA256 образу: $isoHash" -ForegroundColor Yellow
+}
 
 # 7. Пошук та завантаження актуальних оновлень безпеки
 Write-Host ""

@@ -26,7 +26,12 @@ jobs:
             }
             if ($_.Extension -eq ".ps1") {
               $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
-              if (-not $hasBom) {
+              if ($_.Name -eq "start.ps1") {
+                if ($hasBom) {
+                  Write-Error "start.ps1 must NOT have UTF-8 BOM (for irm | iex compatibility)"
+                  $failed = $true
+                }
+              } elseif (-not $hasBom) {
                 Write-Error "$($_.FullName) is missing UTF-8 BOM"
                 $failed = $true
               }

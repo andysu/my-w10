@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Динамічний завантажувач та оркестратор конструктора Windows 10 IoT LTSC 2021 (my-w10).
 .DESCRIPTION

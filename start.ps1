@@ -195,9 +195,10 @@ if ($isoFiles.Count -eq 1) {
 while (-not $isoFile) {
     Write-Host "    [!] У теці $inputIsoDir ще немає файлу *.iso!" -ForegroundColor Yellow
     Write-Host "    Оберіть спосіб надати оригінальний ISO Windows 10 LTSC:" -ForegroundColor White
-    Write-Host "      [1] Покласти ISO у $inputIsoDir (або ввести/перетягнути шлях до файлу)" -ForegroundColor Green
-    Write-Host "      [2] Завантажити ISO за прямим посиланням (URL)" -ForegroundColor Cyan
-    Write-Host "      [3] Знайти оригінальний ISO за назвою або хешем у браузері" -ForegroundColor Yellow
+    Write-Host "      [1] Обрати .iso файл через вікно вибору файлу (рекомендовано)" -ForegroundColor Green
+    Write-Host "      [2] Відкрити теку $inputIsoDir (покласти ISO або вставити шлях через Ctrl+V)" -ForegroundColor Cyan
+    Write-Host "      [3] Завантажити ISO за прямим посиланням (URL)" -ForegroundColor Cyan
+    Write-Host "      [4] Знайти оригінальний ISO за назвою або хешем у браузері" -ForegroundColor Yellow
     Write-Host "      [Q] Вихід" -ForegroundColor Gray
     Write-Host ""
     Write-Host "    Підтримувані еталонні образи:" -ForegroundColor DarkGray
@@ -208,12 +209,12 @@ while (-not $isoFile) {
         if ($ref.md5)    { Write-Host "            MD5   : $($ref.md5)" -ForegroundColor DarkGray }
     }
     Write-Host ""
-    $isoChoice = (Read-Host "Ваш вибір (1/2/3/Q)").Trim()
+    $isoChoice = (Read-Host "Ваш вибір (1/2/3/4/Q)").Trim()
 
     if ($isoChoice -match '^(q|Q)$') {
         Write-Host "Роботу скасовано користувачем." -ForegroundColor Yellow
         exit 0
-    } elseif ($isoChoice -eq "3") {
+    } elseif ($isoChoice -eq "4") {
         Write-Host ""
         $archPick = (Read-Host "Яку архітектуру шукати? [1] x86  [2] x64 (Enter = x64)").Trim()
         $targetRef = if ($archPick -eq "1") {
@@ -242,7 +243,7 @@ while (-not $isoFile) {
             }
         } catch {}
         Write-Host ""
-    } elseif ($isoChoice -eq "2") {
+    } elseif ($isoChoice -eq "3") {
         $isoUrl = (Read-Host "Вставте прямий URL на .iso").Trim('"').Trim("'")
         if (-not [string]::IsNullOrWhiteSpace($isoUrl)) {
             try {
@@ -270,15 +271,34 @@ while (-not $isoFile) {
                 Write-Host "    [ПОМИЛКА] Не вдалося завантажити ISO: $($_.Exception.Message)" -ForegroundColor Red
             }
         }
-    } else {
+    } elseif ($isoChoice -eq "2") {
         try { Start-Process explorer.exe -ArgumentList "`"$inputIsoDir`"" } catch {}
-        $manualPath = Read-Host "Покладіть ISO у теку та натисніть Enter (або перетягніть .iso сюди)"
+        $manualPath = Read-Host "Покладіть ISO у теку та натисніть Enter (або вставте шлях через Ctrl+V)"
         if (-not [string]::IsNullOrWhiteSpace($manualPath)) {
-            $manualPath = $manualPath.Trim('"').Trim("'")
+            $manualPath = $manualPath.Trim().Trim('"').Trim("'")
             if (Test-Path $manualPath -PathType Leaf) {
                 $isoFile = Get-Item $manualPath
                 break
+            } else {
+                Write-Host "    [УВАГА] Файл не знайдено: $manualPath" -ForegroundColor Yellow
             }
+        }
+    } else {
+        try {
+            Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+            $dlg = New-Object System.Windows.Forms.OpenFileDialog
+            $dlg.Title = "Оберіть оригінальний ISO-образ Windows 10 LTSC"
+            $dlg.Filter = "ISO образи (*.iso)|*.iso|Усі файли (*.*)|*.*"
+            $dlg.InitialDirectory = $inputIsoDir
+            $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+            $res = $dlg.ShowDialog($owner)
+            $owner.Dispose()
+            if ($res -eq [System.Windows.Forms.DialogResult]::OK -and (Test-Path $dlg.FileName -PathType Leaf)) {
+                $isoFile = Get-Item $dlg.FileName
+                break
+            }
+        } catch {
+            Write-Host "    [УВАГА] Не вдалося відкрити вікно вибору файлу: $($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
     $isoFile = Get-ChildItem -Path $inputIsoDir -Filter "*.iso" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1

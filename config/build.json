@@ -3,8 +3,23 @@
   "githubRepo": "my-w10",
   "githubBranch": "main",
   "defaultWorkDir": "C:\\my-w10-builder",
-  "targetArch": "x86",
+  "targetArch": "auto",
   "windowsVersion": "21H2",
   "appsMode": "online",
-  "outputIsoPrefix": "Win10_IoT_LTSC_2021"
+  "outputIsoPrefix": "Win10_IoT_LTSC_2021",
+  "referenceIsos": [
+    {
+      "arch": "x86",
+      "fileName": "uk-ua_windows_10_enterprise_ltsc_2021_x86_dvd_aa372ed6.iso",
+      "sha256": "11AC3ECFA6A4B1DDE99A52A9AA4D12DB1EA976B40F20C08F04F412C49F6E2944",
+      "sha1": "7D8FFA6AB46DC38A74D9F429C4CDEC74013FAFA4"
+    },
+    {
+      "arch": "x64",
+      "fileName": "uk-ua_windows_10_enterprise_ltsc_2021_x64_dvd_816da3c3.iso",
+      "sha256": "041AFAC3B8693971C4CEA9B28C336C3FB0F08D88A15B13FD2EB1F948E2003775",
+      "md5": "06F556A76729445A6088FD81DCEB9E97",
+      "sha1": ""
+    }
+  ]
 }

@@ -30,11 +30,14 @@ if (-not $isAdmin) {
 
 # 2. Визначення робочої теки
 if ([string]::IsNullOrWhiteSpace($WorkDir)) {
-    if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "scripts\post_install.ps1"))) {
-        $WorkDir = $PSScriptRoot
+    $defaultDir = if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "scripts\post_install.ps1"))) {
+        $PSScriptRoot
     } else {
-        $WorkDir = "C:\my-w10-builder"
+        "C:\my-w10-builder"
     }
+    Write-Host "Вкажіть робочу теку для компонентів, ISO та збірки" -ForegroundColor White
+    $customDir = (Read-Host "Шлях до теки (Enter = $defaultDir)").Trim().Trim('"').Trim("'")
+    $WorkDir = if ([string]::IsNullOrWhiteSpace($customDir)) { $defaultDir } else { $customDir }
 }
 
 if (-not (Test-Path $WorkDir)) {
@@ -82,10 +85,79 @@ if (-not $SkipRepoSync -and -not [string]::IsNullOrWhiteSpace($GithubUser)) {
     Write-Host "[1/5] Використовуються локальні компоненти в $WorkDir" -ForegroundColor Gray
 }
 
-# 4. Підготовка стандартних робочих тек
-foreach ($sub in @("input_iso", "updates", "output", "tools", "work", "mount")) {
+# 4. Підготовка стандартних робочих тек та читання конфігурації
+foreach ($sub in @("input_iso", "updates", "updates\x86", "updates\x64", "output", "tools", "work", "mount")) {
     $p = Join-Path $WorkDir $sub
     if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }
+}
+
+$cfgPath = Join-Path $WorkDir "config\build.json"
+$cfg = if (Test-Path $cfgPath) {
+    try { Get-Content -Path $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null }
+} else { $null }
+
+$winVer = if ($cfg -and $cfg.windowsVersion) { [string]$cfg.windowsVersion } else { "21H2" }
+$cfgArch = if ($cfg -and $cfg.targetArch) { [string]$cfg.targetArch } else { "auto" }
+
+$refIsos = @(
+    [PSCustomObject]@{
+        arch     = "x86"
+        fileName = "uk-ua_windows_10_enterprise_ltsc_2021_x86_dvd_aa372ed6.iso"
+        sha256   = "11AC3ECFA6A4B1DDE99A52A9AA4D12DB1EA976B40F20C08F04F412C49F6E2944"
+        sha1     = "7D8FFA6AB46DC38A74D9F429C4CDEC74013FAFA4"
+    },
+    [PSCustomObject]@{
+        arch     = "x64"
+        fileName = "uk-ua_windows_10_enterprise_ltsc_2021_x64_dvd_816da3c3.iso"
+        sha256   = "041AFAC3B8693971C4CEA9B28C336C3FB0F08D88A15B13FD2EB1F948E2003775"
+        md5      = "06F556A76729445A6088FD81DCEB9E97"
+        sha1     = ""
+    }
+)
+if ($cfg -and $cfg.referenceIsos -and @($cfg.referenceIsos).Count -gt 0) {
+    $refIsos = @($cfg.referenceIsos)
+}
+
+function Get-IsoArchitecture {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$IsoPath,
+        [string]$FallbackArch = "auto"
+    )
+
+    $mounted = $null
+    try {
+        $mounted = Mount-DiskImage -ImagePath $IsoPath -StorageType ISO -PassThru -ErrorAction Stop
+        $vol = $mounted | Get-Volume -ErrorAction SilentlyContinue
+        $driveLetter = $vol.DriveLetter
+        if ($driveLetter) {
+            $wimOrEsd = $null
+            foreach ($rel in @("sources\install.wim", "sources\install.esd")) {
+                $candidate = "$($driveLetter):\$rel"
+                if (Test-Path $candidate) { $wimOrEsd = $candidate; break }
+            }
+            if ($wimOrEsd) {
+                $wimInfo = (& dism.exe /Get-WimInfo /WimFile:"$wimOrEsd" /Index:1 2>$null) -join "`n"
+                if ($wimInfo -match 'Architecture\s*:\s*(\S+)') {
+                    $rawArch = $matches[1].Trim().ToLowerInvariant()
+                    if ($rawArch -in @("amd64", "x64", "9")) { return "x64" }
+                    if ($rawArch -in @("x86", "0")) { return "x86" }
+                }
+            }
+        }
+    } catch {
+        Write-Host "    [УВАГА] Не вдалося визначити архітектуру через DISM: $($_.Exception.Message)" -ForegroundColor Yellow
+    } finally {
+        if ($mounted) {
+            Dismount-DiskImage -ImagePath $IsoPath -ErrorAction SilentlyContinue | Out-Null
+        }
+    }
+
+    $name = [System.IO.Path]::GetFileName($IsoPath)
+    if ($name -match '(?i)(x64|amd64)') { return "x64" }
+    if ($name -match '(?i)x86') { return "x86" }
+    if ($FallbackArch -in @("x86", "x64")) { return $FallbackArch }
+    return "x86"
 }
 
 # 5. Перевірка необхідних утиліт (oscdimg.exe)
@@ -100,23 +172,41 @@ if (Test-Path $fetchToolsScript) {
 Write-Host ""
 Write-Host "[3/5] Пошук оригінального ISO Windows 10 LTSC..." -ForegroundColor Cyan
 $inputIsoDir = Join-Path $WorkDir "input_iso"
-$isoFile = Get-ChildItem -Path $inputIsoDir -Filter "*.iso" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
+$isoFiles = @(Get-ChildItem -Path $inputIsoDir -Filter "*.iso" -ErrorAction SilentlyContinue | Sort-Object Name)
+$isoFile = $null
 
-$refIsoName = "uk-ua_windows_10_enterprise_ltsc_2021_x86_dvd_aa372ed6.iso"
-$refSha256  = "11AC3ECFA6A4B1DDE99A52A9AA4D12DB1EA976B40F20C08F04F412C49F6E2944"
-$refSha1    = "7D8FFA6AB46DC38A74D9F429C4CDEC74013FAFA4"
+if ($isoFiles.Count -eq 1) {
+    $isoFile = $isoFiles[0]
+} elseif ($isoFiles.Count -gt 1) {
+    Write-Host "    Знайдено кілька ISO-образів у ${inputIsoDir}:" -ForegroundColor White
+    for ($i = 0; $i -lt $isoFiles.Count; $i++) {
+        $sizeGb = [math]::Round($isoFiles[$i].Length / 1GB, 2)
+        Write-Host ("      [{0}] {1} ({2} ГБ)" -f ($i + 1), $isoFiles[$i].Name, $sizeGb) -ForegroundColor Cyan
+    }
+    $selRaw = (Read-Host "Оберіть номер образу (1-$($isoFiles.Count), Enter = 1)").Trim()
+    $selIdx = 1
+    if ($selRaw -match '^\d+$') {
+        $parsed = [int]$selRaw
+        if ($parsed -ge 1 -and $parsed -le $isoFiles.Count) { $selIdx = $parsed }
+    }
+    $isoFile = $isoFiles[$selIdx - 1]
+}
 
 while (-not $isoFile) {
     Write-Host "    [!] У теці $inputIsoDir ще немає файлу *.iso!" -ForegroundColor Yellow
     Write-Host "    Оберіть спосіб надати оригінальний ISO Windows 10 LTSC:" -ForegroundColor White
     Write-Host "      [1] Покласти ISO у $inputIsoDir (або ввести/перетягнути шлях до файлу)" -ForegroundColor Green
     Write-Host "      [2] Завантажити ISO за прямим посиланням (URL)" -ForegroundColor Cyan
-    Write-Host "      [3] Знайти оригінальний ISO за хешем (SHA256/SHA1) у браузері" -ForegroundColor Yellow
+    Write-Host "      [3] Знайти оригінальний ISO за назвою або хешем у браузері" -ForegroundColor Yellow
     Write-Host "      [Q] Вихід" -ForegroundColor Gray
     Write-Host ""
-    Write-Host "    Еталон ($refIsoName):" -ForegroundColor DarkGray
-    Write-Host "      SHA256: $refSha256" -ForegroundColor DarkGray
-    Write-Host "      SHA1  : $refSha1" -ForegroundColor DarkGray
+    Write-Host "    Підтримувані еталонні образи:" -ForegroundColor DarkGray
+    foreach ($ref in $refIsos) {
+        Write-Host "      [$($ref.arch)] $($ref.fileName)" -ForegroundColor DarkGray
+        if ($ref.sha256) { Write-Host "            SHA256: $($ref.sha256)" -ForegroundColor DarkGray }
+        if ($ref.sha1)   { Write-Host "            SHA1  : $($ref.sha1)" -ForegroundColor DarkGray }
+        if ($ref.md5)    { Write-Host "            MD5   : $($ref.md5)" -ForegroundColor DarkGray }
+    }
     Write-Host ""
     $isoChoice = (Read-Host "Ваш вибір (1/2/3/Q)").Trim()
 
@@ -125,12 +215,31 @@ while (-not $isoFile) {
         exit 0
     } elseif ($isoChoice -eq "3") {
         Write-Host ""
-        Write-Host "    Відкриваю пошук в інтернеті за хешем оригінального ISO..." -ForegroundColor Cyan
-        Write-Host "    SHA256: $refSha256" -ForegroundColor Green
-        Write-Host "    SHA1  : $refSha1" -ForegroundColor Green
+        $archPick = (Read-Host "Яку архітектуру шукати? [1] x86  [2] x64 (Enter = x64)").Trim()
+        $targetRef = if ($archPick -eq "1") {
+            $refIsos | Where-Object { $_.arch -eq "x86" } | Select-Object -First 1
+        } else {
+            $refIsos | Where-Object { $_.arch -eq "x64" } | Select-Object -First 1
+        }
+        if (-not $targetRef) { $targetRef = $refIsos | Select-Object -First 1 }
+
+        Write-Host "    Відкриваю пошук в інтернеті для $($targetRef.fileName)..." -ForegroundColor Cyan
         try {
-            Start-Process ("https://www.google.com/search?q=" + $refSha256)
-            Start-Process ("https://www.google.com/search?q=" + $refSha1)
+            if ($targetRef.sha256) {
+                Write-Host "    SHA256: $($targetRef.sha256)" -ForegroundColor Green
+                Start-Process ("https://www.google.com/search?q=" + $targetRef.sha256)
+            }
+            if ($targetRef.sha1) {
+                Write-Host "    SHA1  : $($targetRef.sha1)" -ForegroundColor Green
+                Start-Process ("https://www.google.com/search?q=" + $targetRef.sha1)
+            }
+            if ($targetRef.md5) {
+                Write-Host "    MD5   : $($targetRef.md5)" -ForegroundColor Green
+                Start-Process ("https://www.google.com/search?q=" + $targetRef.md5)
+            }
+            if (-not $targetRef.sha256 -and -not $targetRef.sha1 -and -not $targetRef.md5) {
+                Start-Process ("https://www.google.com/search?q=" + [Uri]::EscapeDataString("`"$($targetRef.fileName)`""))
+            }
         } catch {}
         Write-Host ""
     } elseif ($isoChoice -eq "2") {
@@ -178,26 +287,36 @@ while (-not $isoFile) {
 Write-Host "    [OK] Знайдено ISO: $($isoFile.FullName)" -ForegroundColor Green
 Write-Host "    -> Перевірка контрольної суми SHA256..." -ForegroundColor Gray
 $isoHash = (Get-FileHash -LiteralPath $isoFile.FullName -Algorithm SHA256).Hash
-if ($isoHash -eq $refSha256) {
-    Write-Host "    [OK] SHA256 збігається з оригінальним MSDN ISO ($refIsoName)!" -ForegroundColor Green
+$matchedRef = $refIsos | Where-Object { $_.sha256 -and ($_.sha256 -eq $isoHash) } | Select-Object -First 1
+if ($matchedRef) {
+    Write-Host "    [OK] SHA256 збігається з оригінальним MSDN ISO ($($matchedRef.fileName))!" -ForegroundColor Green
 } else {
     Write-Host "    [INFO] SHA256 образу: $isoHash" -ForegroundColor Yellow
 }
 
+Write-Host "    -> Визначення архітектури образу..." -ForegroundColor Gray
+$targetArch = if ($cfgArch -in @("x86", "x64")) {
+    $cfgArch
+} else {
+    Get-IsoArchitecture -IsoPath $isoFile.FullName -FallbackArch $cfgArch
+}
+Write-Host "    [OK] Цільова архітектура: $targetArch" -ForegroundColor Green
+
 # 7. Пошук та завантаження актуальних оновлень безпеки
 Write-Host ""
-Write-Host "[4/5] Пошук і завантаження актуальних оновлень безпеки..." -ForegroundColor Cyan
+Write-Host "[4/5] Пошук і завантаження актуальних оновлень безпеки ($targetArch)..." -ForegroundColor Cyan
 $fetchUpdatesScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
+$updatesArchDir = Join-Path $WorkDir "updates\$targetArch"
 if (Test-Path $fetchUpdatesScript) {
-    & $fetchUpdatesScript -TargetDir (Join-Path $WorkDir "updates") -Arch "x86"
+    & $fetchUpdatesScript -TargetDir $updatesArchDir -Arch $targetArch -WindowsVersion $winVer
 }
 
 # 8. Запуск єдиного конвеєра збирання ISO
 Write-Host ""
-Write-Host "[5/5] Запуск конвеєра обробки ISO..." -ForegroundColor Cyan
+Write-Host "[5/5] Запуск конвеєра обробки ISO ($targetArch)..." -ForegroundColor Cyan
 $pipelineScript = Join-Path $WorkDir "scripts\build_pipeline.ps1"
 if (Test-Path $pipelineScript) {
-    & $pipelineScript -WorkDir $WorkDir -IsoPath $isoFile.FullName
+    & $pipelineScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch
 } else {
     Write-Host "    [INFO] Скрипт build_pipeline.ps1 ще не додано (Етап 3)." -ForegroundColor Yellow
 }

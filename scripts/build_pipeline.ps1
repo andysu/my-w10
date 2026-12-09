@@ -3,7 +3,7 @@
     [string]$WorkDir,
     [Parameter(Mandatory = $true)]
     [string]$IsoPath,
-    [string]$TargetArch = "x86",
+    [string]$TargetArch = "auto",
     [switch]$KeepWork
 )
 
@@ -14,10 +14,16 @@ $workRoot   = Join-Path $WorkDir "work"
 $isoDir     = Join-Path $workRoot "ISO_Files"
 $sxsDir     = Join-Path $workRoot "sxs"
 $mountDir   = Join-Path $WorkDir "mount"
-$updatesDir = Join-Path $WorkDir "updates"
-$toolsDir   = Join-Path $WorkDir "tools"
-$outputDir  = Join-Path $WorkDir "output"
-$oscdimg    = Join-Path $toolsDir "oscdimg.exe"
+$updatesRootDir = Join-Path $WorkDir "updates"
+$toolsDir       = Join-Path $WorkDir "tools"
+$outputDir      = Join-Path $WorkDir "output"
+$oscdimg        = Join-Path $toolsDir "oscdimg.exe"
+
+$cfgPath = Join-Path $WorkDir "config\build.json"
+$cfg = if (Test-Path $cfgPath) {
+    try { Get-Content -Path $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null }
+} else { $null }
+$outputIsoPrefix = if ($cfg -and $cfg.outputIsoPrefix) { [string]$cfg.outputIsoPrefix } else { "Win10_IoT_LTSC_2021" }
 
 if (-not (Test-Path $IsoPath)) { throw "ISO файл не знайдено: $IsoPath" }
 if (-not (Test-Path $oscdimg)) { throw "Не знайдено oscdimg.exe: $oscdimg" }
@@ -80,13 +86,25 @@ if (-not (Test-Path $wimFile)) { throw "Не знайдено install.wim у р�
 
 # 3. Визначення архітектури образу
 $wimInfo = (& dism.exe /Get-WimInfo /WimFile:"$wimFile" /Index:1) -join "`n"
-$detectedArch = $TargetArch
+$detectedArch = if ($TargetArch -in @("x86", "x64")) { $TargetArch } else { "x86" }
 if ($wimInfo -match 'Architecture\s*:\s*(\S+)') {
     $rawArch = $matches[1].Trim().ToLowerInvariant()
     if ($rawArch -in @("amd64", "x64", "9")) { $detectedArch = "x64" }
     elseif ($rawArch -in @("x86", "0")) { $detectedArch = "x86" }
 }
 Write-Host "    [OK] Архітектура образу: $detectedArch" -ForegroundColor Green
+
+$updatesArchDir = Join-Path $updatesRootDir $detectedArch
+$msuFiles = @(Get-ChildItem -Path $updatesArchDir -Filter "*.msu" -ErrorAction SilentlyContinue)
+if ($msuFiles.Count -eq 0 -and (Test-Path $updatesRootDir)) {
+    $msuFiles = @(Get-ChildItem -Path $updatesRootDir -Filter "*.msu" -ErrorAction SilentlyContinue | Where-Object {
+        if ($detectedArch -eq "x64") {
+            $_.Name -match '(?i)(x64|amd64)'
+        } else {
+            $_.Name -notmatch '(?i)(x64|amd64|arm64)'
+        }
+    })
+}
 
 $driversArchDir = Join-Path $WorkDir "drivers\$detectedArch"
 $hasDrivers = (Test-Path $driversArchDir) -and (@(Get-ChildItem -Path $driversArchDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
@@ -133,7 +151,6 @@ try {
     }
 
     # 5b. Упорядкована інтеграція оновлень: SSU -> Windows LCU -> .NET 4.8.1 (KB5011048) -> .NET Cumulative
-    $msuFiles = Get-ChildItem -Path $updatesDir -Filter "*.msu" -ErrorAction SilentlyContinue
     if ($msuFiles.Count -gt 0) {
         Write-Host "    -> Розпакування та інтеграція оновлень безпеки та .NET Framework..." -ForegroundColor Cyan
         $tempCabs = Join-Path $workRoot "_temp_cabs"
@@ -240,9 +257,12 @@ if ($hasDrivers) {
 
 # 8. Збирання фінального ISO
 $stamp = (Get-Date).ToString("yyyy-MM")
-$outIso = Join-Path $outputDir "Win10_IoT_LTSC_2021_${detectedArch}_${stamp}.iso"
+$outIso = Join-Path $outputDir "${outputIsoPrefix}_${detectedArch}_${stamp}.iso"
 $etfsboot = Join-Path $isoDir "boot\etfsboot.com"
 $efisys   = Join-Path $isoDir "efi\microsoft\boot\efisys.bin"
+
+if (-not (Test-Path $etfsboot)) { throw "Не знайдено завантажувач BIOS: $etfsboot" }
+if (-not (Test-Path $efisys)) { throw "Не знайдено завантажувач UEFI: $efisys" }
 
 Write-Host "    -> Генерація завантажувального ISO: $outIso" -ForegroundColor Cyan
 & $oscdimg -m -o -u2 -udfver102 "-bootdata:2#p0,e,b$etfsboot#pEF,e,b$efisys" $isoDir $outIso

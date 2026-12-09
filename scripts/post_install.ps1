@@ -160,7 +160,7 @@ Write-Host "Поточний стан компонентів (для всіх к
 Write-Host " - WinGet          : $(Get-StatusLabel $statusWinget)" -ForegroundColor $(if ($statusWinget) { "Green" } else { "DarkGray" })
 Write-Host " - 7-Zip           : $(Get-StatusLabel $status7z)" -ForegroundColor $(if ($status7z) { "Green" } else { "DarkGray" })
 Write-Host " - Mozilla Firefox : $(Get-StatusLabel $statusFirefox)" -ForegroundColor $(if ($statusFirefox) { "Green" } else { "DarkGray" })
-Write-Host " - Microsoft 365   : $(Get-StatusLabel $statusOffice)" -ForegroundColor $(if ($statusOffice) { "Green" } else { "DarkGray" })
+Write-Host " - Office (Mondo)  : $(Get-StatusLabel $statusOffice)" -ForegroundColor $(if ($statusOffice) { "Green" } else { "DarkGray" })
 Write-Host " - PDF Viewer      : $(Get-StatusLabel $statusPdf)" -ForegroundColor $(if ($statusPdf) { "Green" } else { "DarkGray" })
 Write-Host " - Windows Terminal: $(Get-StatusLabel $statusTerminal)" -ForegroundColor $(if ($statusTerminal) { "Green" } else { "DarkGray" })
 Write-Host " - WPD (Privacy)   : $(Get-StatusLabel $statusWpd)" -ForegroundColor $(if ($statusWpd) { "Green" } else { "DarkGray" })
@@ -236,7 +236,7 @@ if ($modeChoice -eq "1") {
     $doTerminal  = Ask-User "3. Встановити Windows Terminal і зробити його терміналом за замовчуванням замість CMD? $(Get-StatusLabel $statusTerminal)" $defTerm
 
     $defOffice = (-not $statusOffice)
-    $doOffice    = Ask-User "4. Встановити Microsoft 365 (Office 365 UA)? $(Get-StatusLabel $statusOffice)" $false
+    $doOffice    = Ask-User "4. Встановити Microsoft Office Mondo Edition (MondoVolume, UA)? $(Get-StatusLabel $statusOffice)" $false
 
     $defPdf = (-not $statusPdf)
     $doPdf       = Ask-User "5. Встановити PDF Viewer? $(Get-StatusLabel $statusPdf)" $defPdf
@@ -855,26 +855,49 @@ if ($doTerminal) {
 }
 
 # -------------------------------------------------------------------------
-# 5. Встановлення Microsoft 365 (Office 365 ProPlus UA)
+# 5. Встановлення Microsoft Office Mondo Edition (MondoVolume, UA)
 # -------------------------------------------------------------------------
 if ($doOffice) {
-    Write-Host "[5] Встановлення Microsoft 365 (Office 365 ProPlus, UA, $sysArch)..." -ForegroundColor Cyan
+    Write-Host "[5] Встановлення Microsoft Office Mondo Edition (MondoVolume, UA, $sysArch)..." -ForegroundColor Cyan
     if (Test-Installed-Office) {
         Write-Host "    [OK] Microsoft Office вже встановлено в системі. Пропуск." -ForegroundColor Green
     } else {
+        $officeDir = "$env:TEMP\Office_Mondo_ODT"
+        New-Item -ItemType Directory -Force -Path $officeDir | Out-Null
         try {
-            Write-Host "    -> Швидке завантаження інсталятора Microsoft C2R ($sysArch)..." -ForegroundColor Gray
-            $officeInstaller = "$env:TEMP\OfficeSetup.exe"
-            $officeUrl = "https://c2rsetup.officeapps.live.com/c2r/download.aspx?ProductreleaseID=O365ProPlusRetail&platform=$sysArch&language=uk-ua&version=O16GA"
-            Download-FastFile -Url $officeUrl -OutFile $officeInstaller
+            $odtSetup = Join-Path $officeDir "setup.exe"
+            $odtXml   = Join-Path $officeDir "configuration.xml"
+            $odtUrl   = "https://officecdn.microsoft.com/pr/wsus/setup.exe"
+            $officeEdition = if ($is64Bit) { "64" } else { "32" }
 
-            Write-Host "    -> Запуск встановлення Office 365 (завантаження компонентів Microsoft)..." -ForegroundColor Gray
-            Write-Host "       (Microsoft завантажує Word, Excel, PowerPoint у фоні)..." -ForegroundColor Yellow
-            $p = Start-Process $officeInstaller -Wait -PassThru
-            Remove-Item $officeInstaller -Force -ErrorAction SilentlyContinue
-            Write-Host "    [OK] Інсталятор Microsoft 365 успішно виконано!" -ForegroundColor Green
+            Write-Host "    -> Завантаження офіційного Office Deployment Tool (ODT)..." -ForegroundColor Gray
+            Download-FastFile -Url $odtUrl -OutFile $odtSetup
+
+            $xmlContent = @"
+<Configuration>
+  <Add OfficeClientEdition="$officeEdition" Channel="Current">
+    <Product ID="MondoVolume">
+      <Language ID="uk-ua" />
+    </Product>
+  </Add>
+  <Display Level="Full" AcceptEULA="TRUE" />
+  <Property Name="AUTOACTIVATE" Value="0" />
+</Configuration>
+"@
+            [System.IO.File]::WriteAllText($odtXml, $xmlContent, (New-Object System.Text.UTF8Encoding($false)))
+
+            Write-Host "    -> Запуск встановлення Office Mondo Edition ($officeEdition-bit, uk-ua)..." -ForegroundColor Gray
+            Write-Host "       (Microsoft завантажує та встановлює компоненти Office Mondo у фоні)..." -ForegroundColor Yellow
+            $p = Start-Process -FilePath $odtSetup -ArgumentList "/configure `"$odtXml`"" -WorkingDirectory $officeDir -Wait -PassThru
+            if ($p.ExitCode -eq 0) {
+                Write-Host "    [OK] Microsoft Office Mondo Edition ($sysArch) успішно встановлено!" -ForegroundColor Green
+            } else {
+                Write-Host "    [УВАГА] Інсталятор Office Mondo завершився з кодом $($p.ExitCode)." -ForegroundColor Yellow
+            }
         } catch {
-            Write-Host "    [УВАГА] Помилка встановлення Office 365: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "    [УВАГА] Помилка встановлення Office Mondo Edition: $($_.Exception.Message)" -ForegroundColor Yellow
+        } finally {
+            Remove-Item -Recurse -Force -Path $officeDir -ErrorAction SilentlyContinue
         }
     }
     Write-Host ""

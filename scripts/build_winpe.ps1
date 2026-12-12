@@ -124,11 +124,18 @@ try {
     $peSys32 = Join-Path $mountDir "Windows\System32"
     Copy-Item -Path $sevenZipExe -Destination (Join-Path $peSys32 "7z.exe") -Force
     Copy-Item -Path $sevenZipDll -Destination (Join-Path $peSys32 "7z.dll") -Force
+    # bootsect.exe is not in boot.wim; the ISO ships it in boot\ (same architecture as WinPE). Needed for Legacy (MBR) installs.
+    $bootsectSrc = Join-Path $isoDir "boot\bootsect.exe"
+    if (Test-Path $bootsectSrc) {
+        Copy-Item -Path $bootsectSrc -Destination (Join-Path $peSys32 "bootsect.exe") -Force
+    } else {
+        Write-Host "    [УВАГА] У ISO немає boot\bootsect.exe — встановлення в режимі Legacy (MBR) з WinPE не запише завантажувальний код." -ForegroundColor Yellow
+    }
 
     $menuCmd = @'
 @echo off
 setlocal EnableDelayedExpansion
-title my-w10 WinPE Installer & Recovery
+title my-w10 WinPE Installer ^& Recovery
 
 :MAIN_MENU
 cls
@@ -245,14 +252,14 @@ if "%MODE%"=="3" goto COPY_ISO_DISK
 goto MAIN_MENU
 
 :DETECT_WIM
+rem "7z l" exits with 0 even when the file is not in the archive, so look for the name in the listing.
+rem No ( ) blocks here: %ERRORLEVEL% inside a block is expanded once, before the block runs.
 set "WIM_NAME="
-7z.exe l "%ISO_PATH%" sources\install.esd >nul 2>&1
-if "%ERRORLEVEL%"=="0" (
-    set "WIM_NAME=install.esd"
-) else (
-    7z.exe l "%ISO_PATH%" sources\install.wim >nul 2>&1
-    if "%ERRORLEVEL%"=="0" set "WIM_NAME=install.wim"
-)
+7z.exe l -ba "%ISO_PATH%" "sources\install.esd" 2>nul | find /i "install.esd" >nul
+if not errorlevel 1 set "WIM_NAME=install.esd"
+if defined WIM_NAME exit /b
+7z.exe l -ba "%ISO_PATH%" "sources\install.wim" 2>nul | find /i "install.wim" >nul
+if not errorlevel 1 set "WIM_NAME=install.wim"
 exit /b
 
 :APPLY_IMAGE
@@ -355,22 +362,27 @@ if errorlevel 1 (
     goto MAIN_MENU
 )
 bootsect.exe /nt60 W: /mbr
+if errorlevel 1 (
+    echo [ERROR] bootsect failed: the disk may not boot in Legacy mode.
+    pause
+    goto MAIN_MENU
+)
 goto INSTALL_DONE
 
 :COPY_ISO_DISK
 echo.
-echo [1/3] Partitioning Disk %DISK_NUM% with 6GB Setup partition...
+echo [1/3] Partitioning Disk %DISK_NUM%: 6GB Setup partition + Windows partition...
+rem DiskPart cannot shrink a partition that is not formatted yet, so both partitions are created with their final sizes.
 > "%TEMP%\dp.txt" (
     echo select disk %DISK_NUM%
     echo clean
     echo convert mbr
-    echo create partition primary
-    echo shrink desired=6144
-    echo format quick fs=ntfs label="Windows"
-    echo create partition primary
+    echo create partition primary size=6144
     echo format quick fs=ntfs label="WinSetup"
     echo active
     echo assign letter=T
+    echo create partition primary
+    echo format quick fs=ntfs label="Windows"
 )
 diskpart /s "%TEMP%\dp.txt"
 if errorlevel 1 (
@@ -389,9 +401,16 @@ if errorlevel 1 (
 echo.
 echo [3/3] Making T:\ bootable (MBR)...
 bootsect.exe /nt60 T: /mbr
+if errorlevel 1 (
+    echo [ERROR] bootsect failed: T:\ is not bootable.
+    pause
+    goto MAIN_MENU
+)
 echo.
 echo ========================================================================
 echo   DONE! Remove USB drive and reboot to start Windows Setup from HDD!
+echo   In Setup, install Windows to the "Windows" partition; the 6GB
+echo   "WinSetup" partition can be deleted afterwards.
 echo ========================================================================
 pause
 goto MAIN_MENU

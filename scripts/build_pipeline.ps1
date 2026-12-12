@@ -98,7 +98,7 @@ $fetchScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
 $winVer = if ($cfg -and $cfg.windowsVersion) { [string]$cfg.windowsVersion } else { "21H2" }
 Write-Host "    -> Пошук і завантаження оновлень безпеки та .NET для $detectedArch..." -ForegroundColor Cyan
 if (Test-Path $fetchScript) {
-    & $fetchScript -TargetDir $updatesArchDir -Arch $detectedArch -WindowsVersion $winVer
+    & $fetchScript -TargetDir $updatesArchDir -Arch $detectedArch -WindowsVersion $winVer -IncludeDynamic
 } else {
     Write-Host "    [УВАГА] Не знайдено $fetchScript — використовую лише кеш $updatesArchDir." -ForegroundColor Yellow
 }
@@ -149,29 +149,139 @@ $msuFiles | ForEach-Object { Write-Host "         - $($_.Name)" -ForegroundColor
 $driversArchDir = Join-Path $WorkDir "drivers\$detectedArch"
 $hasDrivers = (Test-Path $driversArchDir) -and (@(Get-ChildItem -Path $driversArchDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
 
+# 3c. Цифрові підписи: усе, що потрапляє в образ, має бути підписане Microsoft
+function Assert-MicrosoftSigned([string]$Path) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        throw "Підпис $([System.IO.Path]::GetFileName($Path)) недійсний або не від Microsoft (статус: $($sig.Status)). Видаліть файл із кешу й повторіть."
+    }
+}
+Write-Host "    -> Перевірка цифрових підписів Microsoft..." -ForegroundColor Cyan
+foreach ($m in $msuFiles) { Assert-MicrosoftSigned $m.FullName }
+
+# 3d. Dynamic Update: Setup DU (-> sources\) і Safe OS DU (-> WinRE). Бажані, але не обов'язкові.
+function Get-NewestCab([string]$Dir) {
+    Get-ChildItem -Path $Dir -Filter "*.cab" -ErrorAction SilentlyContinue | Sort-Object { Get-KbNumber $_ } -Descending | Select-Object -First 1
+}
+$setupDuCab  = Get-NewestCab (Join-Path $updatesArchDir "dynamic\setupdu")
+$safeOsDuCab = Get-NewestCab (Join-Path $updatesArchDir "dynamic\safeos")
+foreach ($c in @($setupDuCab, $safeOsDuCab) | Where-Object { $_ }) { Assert-MicrosoftSigned $c.FullName }
+
+# 3e. Офіційний Microsoft Defender update kit для інсталяційних образів (платформа + рушій + сигнатури)
+function Get-DefenderKit {
+    $defDir = Join-Path $updatesArchDir "defender"
+    New-Item -ItemType Directory -Path $defDir -Force | Out-Null
+    try {
+        # fwlink x64 віддає актуальну packageVersion; той самий номер діє і для x86
+        $probe = (Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?linkid=2144531" -Method Head -UseBasicParsing -TimeoutSec 60).BaseResponse.ResponseUri.AbsoluteUri
+        if ($probe -match 'packageVersion=([0-9.]+)') {
+            $ver = $matches[1]
+            $verDir = Join-Path $defDir $ver
+            if (-not (Test-Path (Join-Path $verDir "defender-dism-$detectedArch.cab"))) {
+                $zipUrl = "https://definitionupdates.microsoft.com/packages/content/defender-update-kit-$detectedArch.zip?packageType=DismPackage&packageVersion=$ver&arch=$detectedArch"
+                $zip = Join-Path $defDir "kit.zip"
+                Write-Host "    -> Завантаження Defender update kit $ver ($detectedArch)..." -ForegroundColor Gray
+                Invoke-WebRequest -Uri $zipUrl -OutFile $zip -UseBasicParsing -TimeoutSec 1800
+                Get-ChildItem -Path $defDir -Directory -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                Expand-Archive -Path $zip -DestinationPath $verDir -Force
+                Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch {
+        Write-Host "    [УВАГА] Не вдалося оновити Defender update kit: $($_.Exception.Message). Використаю кеш, якщо є." -ForegroundColor Yellow
+    }
+    $kitCab = Get-ChildItem -Path $defDir -Filter "defender-dism-$detectedArch.cab" -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $kitCab) { return $null }
+    $kitPs1 = Join-Path $kitCab.DirectoryName "DefenderUpdateWinImage.ps1"
+    if (-not (Test-Path $kitPs1)) { return $null }
+    return [PSCustomObject]@{ Cab = $kitCab.FullName; Script = $kitPs1 }
+}
+$defKit = Get-DefenderKit
+if ($defKit) {
+    Assert-MicrosoftSigned $defKit.Cab
+    Assert-MicrosoftSigned $defKit.Script
+}
+Write-Host "    [OK] Підписи перевірено. Setup DU: $(if ($setupDuCab) { $setupDuCab.Name } else { 'немає' }); Safe OS DU: $(if ($safeOsDuCab) { $safeOsDuCab.Name } else { 'немає' }); Defender kit: $(if ($defKit) { 'є' } else { 'немає' })" -ForegroundColor Green
+
+# 3f. Одноразове розпакування .msu (ті самі SSU/LCU потрібні для install.wim, WinRE і boot.wim)
+$pkgRoot = Join-Path $workRoot "pkgs"
+$pkgSets = @()
+$pi = 0
+foreach ($msu in $msuFiles) {
+    $pi++
+    $dir = Join-Path $pkgRoot "p$pi"
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    Write-Host "       Розпакування $($msu.Name)..." -ForegroundColor Gray
+    & expand.exe -f:* $msu.FullName $dir | Out-Null
+    $cabs = @(Get-ChildItem -Path $dir -Filter "*.cab" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^WSUSSCAN' })
+    if ($cabs.Count -eq 0) { throw "У $($msu.Name) не знайдено .cab-пакетів (пошкоджений або незвичний формат MSU)." }
+    $pkgSets += [PSCustomObject]@{
+        Msu  = $msu
+        Ssu  = @($cabs | Where-Object { $_.Name -match '^SSU-' })
+        Main = @($cabs | Where-Object { $_.Name -notmatch '^SSU-' })
+    }
+}
+$lcuSet = $pkgSets | Where-Object { $req.LCU -and $_.Msu.FullName -eq $req.LCU.FullName } | Select-Object -First 1
+
+function Add-Packages([string]$Image, $Cabs, [string]$What) {
+    foreach ($c in @($Cabs | Where-Object { $_ })) {
+        Write-Host "       [$What] $($c.Name)..." -ForegroundColor Yellow
+        & dism.exe /Image:"$Image" /Add-Package "/PackagePath:$($c.FullName)"
+        if ($LASTEXITCODE -notin @(0, 3010)) { throw "Помилка встановлення $($c.Name) у $What (код $LASTEXITCODE)" }
+    }
+}
+
+function Dismount-Safe([string]$Dir) {
+    & dism.exe /Unmount-Wim /MountDir:"$Dir" /Discard | Out-Null
+}
+
 & dism.exe /Cleanup-Wim | Out-Null
 
-# 4. Інтеграція драйверів у boot.wim (індекси 1 і 2)
-if ($hasDrivers -and (Test-Path $bootWim)) {
-    Write-Host "    -> Інтеграція драйверів ($detectedArch) у boot.wim..." -ForegroundColor Cyan
-    foreach ($idx in @(1, 2)) {
+# 4. Setup Dynamic Update -> sources\ інсталятора
+if ($setupDuCab) {
+    Write-Host "    -> Setup Dynamic Update -> sources\ ($($setupDuCab.Name))..." -ForegroundColor Cyan
+    & expand.exe -F:* $setupDuCab.FullName (Join-Path $isoDir "sources") | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Помилка розпакування Setup DU (код $LASTEXITCODE)" }
+} else {
+    Write-Host "    [INFO] Setup Dynamic Update відсутній — інсталятор лишається з ISO." -ForegroundColor Yellow
+}
+
+# 4a. boot.wim (усі індекси: 1 = WinPE, 2 = Windows Setup): SSU + LCU + драйвери, очищення, стиснення
+if (Test-Path $bootWim) {
+    $bootInfo = (& dism.exe /English /Get-WimInfo /WimFile:"$bootWim") -join "`n"
+    $bootIdx = @([regex]::Matches($bootInfo, '(?m)^Index\s*:\s*(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+    foreach ($idx in $bootIdx) {
+        if (-not $lcuSet -and -not $hasDrivers) { break }
         $bootMounted = $false
         try {
+            Write-Host "    -> boot.wim [$idx]: $(if ($lcuSet) { 'SSU + LCU ' })$(if ($hasDrivers) { '+ драйвери' })..." -ForegroundColor Cyan
             & dism.exe /Mount-Wim /WimFile:"$bootWim" /Index:$idx /MountDir:"$mountDir"
             if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати boot.wim індекс $idx" }
             $bootMounted = $true
-
-            & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
-            if ($LASTEXITCODE -ne 0) { throw "Помилка додавання драйверів у boot.wim індекс $idx" }
-
+            if ($lcuSet) {
+                Add-Packages $mountDir $lcuSet.Ssu "boot.wim:$idx SSU"
+                Add-Packages $mountDir $lcuSet.Main "boot.wim:$idx LCU"
+            }
+            if ($hasDrivers) {
+                & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
+                if ($LASTEXITCODE -ne 0) { throw "Помилка додавання драйверів у boot.wim індекс $idx" }
+            }
+            if ($lcuSet) { & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase | Out-Null }
             & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Commit
             if ($LASTEXITCODE -ne 0) { throw "Помилка збереження boot.wim індекс $idx" }
             $bootMounted = $false
         } finally {
-            if ($bootMounted) {
-                & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Discard | Out-Null
-            }
+            if ($bootMounted) { Dismount-Safe $mountDir }
         }
+    }
+    if ($lcuSet) {
+        Write-Host "    -> Стиснення оновленого boot.wim..." -ForegroundColor Gray
+        $bootNew = Join-Path $workRoot "boot_new.wim"
+        foreach ($idx in $bootIdx) {
+            & dism.exe /Export-Image /SourceImageFile:"$bootWim" /SourceIndex:$idx /DestinationImageFile:"$bootNew" /Compress:max | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Помилка експорту boot.wim індекс $idx" }
+        }
+        Move-Item -LiteralPath $bootNew -Destination $bootWim -Force
     }
 }
 
@@ -183,7 +293,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати install.wim!" }
     $wimMounted = $true
 
-    # В образ інтегруються: .NET Framework 3.5 + оновлення (SSU/LCU, .NET 4.8.1, .NET CU) + драйвери.
+    # В образ інтегруються: .NET Framework 3.5 + оновлення (SSU/LCU, .NET 4.8.1, .NET CU, Safe OS DU, Defender) + драйвери.
     # Terminal, WinGet, Office та програми ставляться після встановлення (post_install.ps1).
     $kernelPath = Join-Path $mountDir "Windows\System32\ntoskrnl.exe"
     $buildBefore = (Get-Item $kernelPath -ErrorAction SilentlyContinue).VersionInfo.FileVersionRaw
@@ -199,50 +309,15 @@ try {
     if ($LASTEXITCODE -notin @(0, 3010)) { throw "Помилка інтеграції .NET Framework 3.5 (код $LASTEXITCODE)" }
     $integrated += "NetFx3 (.NET Framework 3.5)"
 
-    # 5a. Упорядкована інтеграція оновлень: SSU -> Windows LCU -> .NET 4.8.1 (KB5011048) -> .NET Cumulative
-    if ($msuFiles.Count -gt 0) {
-        Write-Host "    -> Розпакування та інтеграція оновлень безпеки та .NET Framework..." -ForegroundColor Cyan
-        $tempCabs = Join-Path $workRoot "_temp_cabs"
-        New-Item -ItemType Directory -Path $tempCabs -Force | Out-Null
-        try {
-            $orderedMsus = @()
-            $orderedMsus += $msuFiles | Where-Object { $_.Name -notmatch 'kb5011048|ndp' }
-            $orderedMsus += $msuFiles | Where-Object { $_.Name -match 'kb5011048' }
-            $orderedMsus += $msuFiles | Where-Object { $_.Name -match 'ndp' -and $_.Name -notmatch 'kb5011048' }
-
-            $stepIdx = 0
-            foreach ($msu in $orderedMsus) {
-                $stepIdx++
-                $pkgTemp = Join-Path $tempCabs ("pkg_$stepIdx")
-                New-Item -ItemType Directory -Path $pkgTemp -Force | Out-Null
-                Write-Host "       Розпакування $($msu.Name)..." -ForegroundColor Gray
-                & expand.exe -f:* $msu.FullName $pkgTemp | Out-Null
-                if (-not (Get-ChildItem -Path $pkgTemp -Filter "*.cab" -ErrorAction SilentlyContinue)) {
-                    throw "У $($msu.Name) не знайдено .cab-пакетів (пошкоджений або незвичний формат MSU)."
-                }
-
-                $ssuCabs = Get-ChildItem -Path $pkgTemp -Filter "SSU-*.cab" -ErrorAction SilentlyContinue
-                foreach ($ssu in $ssuCabs) {
-                    Write-Host "       Встановлення SSU: $($ssu.Name)..." -ForegroundColor Yellow
-                    & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($ssu.FullName)"
-                    if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення SSU ($($ssu.Name))" }
-                }
-                $otherCabs = Get-ChildItem -Path $pkgTemp -Filter "*.cab" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^SSU-|^WSUSSCAN' }
-                foreach ($cab in $otherCabs) {
-                    Write-Host "       Встановлення пакета: $($cab.Name)..." -ForegroundColor Yellow
-                    & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($cab.FullName)"
-                    if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення ($($cab.Name))" }
-                    $integrated += $cab.Name
-                }
-            }
-        } finally {
-            Remove-Item -Path $tempCabs -Recurse -Force -ErrorAction SilentlyContinue
-        }
+    # 5a. Оновлення: SSU -> LCU -> .NET 4.8.1 (KB5011048) -> .NET CU
+    Write-Host "    -> Інтеграція оновлень безпеки та .NET Framework..." -ForegroundColor Cyan
+    foreach ($set in $pkgSets) {
+        Add-Packages $mountDir $set.Ssu "SSU"
+        Add-Packages $mountDir $set.Main "install.wim"
+        $integrated += @($set.Main | ForEach-Object { $_.Name })
     }
 
     $buildAfter = (Get-Item $kernelPath -ErrorAction SilentlyContinue).VersionInfo.FileVersionRaw
-    Write-Host "    [OK] Інтегровано пакетів: $($integrated.Count)" -ForegroundColor Green
-    $integrated | ForEach-Object { Write-Host "         - $_" -ForegroundColor Gray }
     if ($buildBefore -and $buildAfter) {
         Write-Host "    [OK] Збірка ядра: $buildBefore -> $buildAfter" -ForegroundColor Green
     }
@@ -259,13 +334,53 @@ try {
         else { Write-Host "    [INFO] Пакет '$pat' у списку DISM не знайдено (перевірте журнал вище)." -ForegroundColor Yellow }
     }
 
-    # 5b. Інтеграція драйверів у install.wim
+    # 5b. WinRE (Windows\System32\Recovery\winre.wim): SSU + Safe OS Dynamic Update
+    $winrePath = Join-Path $mountDir "Windows\System32\Recovery\winre.wim"
+    if ((Test-Path -LiteralPath $winrePath) -and ($safeOsDuCab -or ($lcuSet -and $lcuSet.Ssu.Count -gt 0))) {
+        Write-Host "    -> Оновлення середовища відновлення WinRE (SSU + Safe OS DU)..." -ForegroundColor Cyan
+        $reWork  = Join-Path $workRoot "winre"
+        $reMount = Join-Path $WorkDir "mount_re"
+        foreach ($d in @($reWork, $reMount)) {
+            if (Test-Path $d) { Remove-Item -Path $d -Recurse -Force -ErrorAction SilentlyContinue }
+            New-Item -ItemType Directory -Path $d -Force | Out-Null
+        }
+        $reWim = Join-Path $reWork "winre.wim"
+        Copy-Item -LiteralPath $winrePath -Destination $reWim -Force
+        (Get-Item -LiteralPath $reWim -Force).Attributes = "Normal"
+        $reMounted = $false
+        try {
+            & dism.exe /Mount-Wim /WimFile:"$reWim" /Index:1 /MountDir:"$reMount"
+            if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати winre.wim" }
+            $reMounted = $true
+            if ($lcuSet) { Add-Packages $reMount $lcuSet.Ssu "WinRE SSU" }
+            if ($safeOsDuCab) { Add-Packages $reMount @($safeOsDuCab) "WinRE Safe OS DU" }
+            & dism.exe /Image:"$reMount" /Cleanup-Image /StartComponentCleanup /ResetBase | Out-Null
+            & dism.exe /Unmount-Wim /MountDir:"$reMount" /Commit
+            if ($LASTEXITCODE -ne 0) { throw "Помилка збереження winre.wim" }
+            $reMounted = $false
+        } finally {
+            if ($reMounted) { Dismount-Safe $reMount }
+        }
+        $reNew = Join-Path $reWork "winre_new.wim"
+        & dism.exe /Export-Image /SourceImageFile:"$reWim" /SourceIndex:1 /DestinationImageFile:"$reNew" /Compress:max | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Помилка експорту winre.wim" }
+        $origAttr = (Get-Item -LiteralPath $winrePath -Force).Attributes
+        (Get-Item -LiteralPath $winrePath -Force).Attributes = "Normal"
+        Copy-Item -LiteralPath $reNew -Destination $winrePath -Force
+        (Get-Item -LiteralPath $winrePath -Force).Attributes = $origAttr
+        Remove-Item -Path $reWork, $reMount -Recurse -Force -ErrorAction SilentlyContinue
+        if ($safeOsDuCab) { $integrated += "WinRE: $($safeOsDuCab.Name)" }
+    } else {
+        Write-Host "    [INFO] WinRE не оновлюється (немає winre.wim або Safe OS DU)." -ForegroundColor Yellow
+    }
+
+    # 5c. Інтеграція драйверів у install.wim
     if ($hasDrivers) {
         Write-Host "    -> Інтеграція драйверів ($detectedArch) у install.wim..." -ForegroundColor Cyan
         & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
     }
 
-    # 5c. Офлайн-твіки реєстру (лише параметри, без компонентів)
+    # 5d. Офлайн-твіки реєстру (лише параметри, без компонентів)
     Write-Host "    -> Застосування офлайн-твіків реєстру..." -ForegroundColor Cyan
     $hiveSw = Join-Path $mountDir "Windows\System32\config\SOFTWARE"
     $hiveSys = Join-Path $mountDir "Windows\System32\config\SYSTEM"
@@ -283,7 +398,7 @@ try {
         & reg.exe unload HKLM\MYW10_SYS | Out-Null
     }
 
-    # 5d. Безпечне очищення WinSxS (без /ResetBase, щоб уникнути 0x80073712 у Windows Update)
+    # 5e. Безпечне очищення WinSxS (без /ResetBase, щоб уникнути 0x80073712 у Windows Update)
     Write-Host "    -> Очищення WinSxS (StartComponentCleanup)..." -ForegroundColor Cyan
     & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup
 
@@ -293,10 +408,30 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Помилка збереження install.wim" }
     $wimMounted = $false
 } finally {
-    if ($wimMounted) {
-        & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Discard | Out-Null
-    }
+    if ($wimMounted) { Dismount-Safe $mountDir }
 }
+
+# 5f. Microsoft Defender update kit (скрипт Microsoft сам монтує install.wim)
+if ($defKit) {
+    Write-Host "    -> Оновлення Microsoft Defender в install.wim (офіційний update kit)..." -ForegroundColor Cyan
+    $defMount = Join-Path $WorkDir "mount_def"
+    if (Test-Path $defMount) { Remove-Item -Path $defMount -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Path $defMount -Force | Out-Null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $defKit.Script -WorkingDirectory $defMount -Action AddUpdate -ImagePath $wimFile -ImageIndex 1 -Package $defKit.Cab
+    if ($LASTEXITCODE -eq 0) {
+        $integrated += "Microsoft Defender ($([System.IO.Path]::GetFileName($defKit.Cab)))"
+    } else {
+        Write-Host "    [УВАГА] Defender update kit завершився з кодом $LASTEXITCODE — Defender оновиться через Windows Update." -ForegroundColor Yellow
+        Dismount-Safe $defMount
+        & dism.exe /Cleanup-Wim | Out-Null
+    }
+    Remove-Item -Path $defMount -Recurse -Force -ErrorAction SilentlyContinue
+} else {
+    Write-Host "    [INFO] Defender update kit недоступний — Defender оновиться через Windows Update." -ForegroundColor Yellow
+}
+
+Write-Host "    [OK] Інтегровано в образ ($($integrated.Count)):" -ForegroundColor Green
+$integrated | ForEach-Object { Write-Host "         - $_" -ForegroundColor Gray }
 
 # 6. Стиснення install.wim -> install.esd
 Write-Host "    -> Конвертація install.wim в install.esd (/compress:recovery)..." -ForegroundColor Cyan
@@ -352,4 +487,5 @@ if (-not $KeepWork) {
     Write-Host "-> Очищення тимчасових тек work та mount..." -ForegroundColor Gray
     Remove-Item -Path $workRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $mountDir -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($extra in @("mount_re", "mount_def")) { Remove-Item -Path (Join-Path $WorkDir $extra) -Recurse -Force -ErrorAction SilentlyContinue }
 }

@@ -33,4 +33,4 @@
 - **Компактний WinPE (`WinPE_<arch>_<YYYY-MM>.iso`):** у `start.ps1` можна обрати збірку легкого WinPE (~300–380 МБ) із `7-Zip`, `DISM`, `DiskPart`, `BCDBoot`, драйверами та вбудованим майстром `winpe_menu.cmd`. Він завантажується через Ventoy, знаходить `.iso` прямо на флешці й дозволяє встановити Windows у UEFI (`GPT`), Legacy (`MBR`) або розпакувати ISO на тимчасовий розділ диска в обхід проблем `wimboot`.
 
 ## Документація
-Детальний опис архітектури, процедури збирання, драйверів, налаштування Ventoy та всіх оптимізацій дивіться у [docs/LTSC_BUILD_GUIDE.md](docs/LTSC_BUILD_GUIDE.md). Рекомендації, що ще додати для сучасної, швидкої та економної системи: [docs/RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md).
+Детальний опис архітектури, процедури збирання, драйверів, налаштування Ventoy та всіх оптимізацій дивіться у [docs/LTSC_BUILD_GUIDE.md](docs/LTSC_BUILD_GUIDE.md). Що впроваджено для сучасної, швидкої та економної системи: [docs/RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md). Відкриті пункти: [TODO.md](TODO.md).

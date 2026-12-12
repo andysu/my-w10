@@ -206,10 +206,21 @@ $do7zip        = $false
 $doFirefox     = $false
 $doWpd         = $false
 $doTelemetry   = $true
+$doRuntimes    = $false
+$doLightApps   = @()
+
+# Легкі замінники програм, яких немає в LTSC (лише інтерактивний режим)
+$lightApps = @(
+    @{ Id = "IrfanSkiljan.IrfanView"; Name = "IrfanView (перегляд зображень замість «Фотографій»)" },
+    @{ Id = "clsid2.mpc-hc";          Name = "MPC-HC (відеоплеєр з апаратним декодуванням)" },
+    @{ Id = "voidtools.Everything";   Name = "Everything (миттєвий пошук файлів без важкого індексу)" },
+    @{ Id = "Notepad++.Notepad++";    Name = "Notepad++ (текстовий редактор)" }
+)
 
 if ($modeChoice -eq "1") {
     $doOptimize  = $true
     $doWinget    = (-not $statusWinget)   # WinGet — перший крок: через нього ставляться Terminal і програми
+    $doRuntimes  = $true
     $doTerminal  = (-not $statusTerminal)
     $doOffice    = (-not $statusOffice)
     $doPdf       = (-not $statusPdf)
@@ -231,9 +242,11 @@ if ($modeChoice -eq "1") {
 } else {
     Write-Host ""
     Write-Host "--- Інтерактивне налаштування кожного компонента ---" -ForegroundColor Cyan
-    $doOptimize  = Ask-User "1. Застосувати оптимізації для слабких ПК (SysMain, RAM, Disk, VisualFX)?" $true
+    $doOptimize  = Ask-User "1. Застосувати оптимізації під це залізо (SSD/HDD, ОЗП, живлення, Compact OS, Edge, VisualFX)?" $true
 
     $doWinget    = Ask-User "2. Встановити WinGet (потрібен для встановлення Terminal і програм)? $(Get-StatusLabel $statusWinget)" (-not $statusWinget)
+
+    $doRuntimes  = Ask-User "2a. Встановити середовища виконання (VC++ 2015-2022, .NET 10, WebView2, DirectX, PowerShell 7)?" $true
 
     $defTerm = (-not $statusTerminal)
     $doTerminal  = Ask-User "3. Встановити Windows Terminal? $(Get-StatusLabel $statusTerminal)" $defTerm
@@ -252,6 +265,11 @@ if ($modeChoice -eq "1") {
 
     $defWpd = (-not $statusWpd)
     $doWpd       = Ask-User "8. Встановити WPD (Windows Privacy Dashboard — телеметрія та компоненти)? $(Get-StatusLabel $statusWpd)" $defWpd
+
+    Write-Host "8a. Легкі програми замість відсутніх у LTSC (через WinGet):" -ForegroundColor Cyan
+    foreach ($la in $lightApps) {
+        if (Ask-User "    - $($la.Name)?" $true) { $doLightApps += $la }
+    }
 
     $doTelemetry = Ask-User "9. Повністю вимкнути телеметрію та фонове стеження?" $true
 }
@@ -324,33 +342,86 @@ function Set-FirefoxYouTubeH264 {
 if ($doOptimize) {
     Write-Host "[2] Оптимізація системи для слабких ПК..." -ForegroundColor Cyan
     
-    # 1. SysMain
-    $svc = Get-Service -Name "SysMain" -ErrorAction SilentlyContinue
-    if ($svc -and $svc.StartType -eq "Disabled") {
-        Write-Host "    [OK] Службу SysMain (Superfetch) вже вимкнено раніше." -ForegroundColor Green
-    } else {
-        Write-Host "    -> Зупинка та вимкнення служби SysMain..." -ForegroundColor Gray
+    # 0. Залізо: тип системного диска, обсяг ОЗП, розмір C:, ноутбук чи настільний ПК
+    $sysDiskIsSsd = $false
+    $sysDiskLabel = "невідомо"
+    try {
+        $sysPart = Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop
+        $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { $_.DeviceId -eq [string]$sysPart.DiskNumber } | Select-Object -First 1
+        if ($pd) {
+            # Старі контролери/eMMC віддають MediaType=Unspecified; у SSD/eMMC SpindleSpeed = 0
+            $sysDiskIsSsd = ($pd.MediaType -eq "SSD") -or ($pd.MediaType -eq "Unspecified" -and $pd.SpindleSpeed -eq 0)
+            $sysDiskLabel = if ($sysDiskIsSsd) { "SSD" } else { "HDD" }
+        }
+    } catch {}
+    $ramGB  = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
+    $sysGB  = [math]::Round((Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'").Size / 1GB)
+    $isLaptop = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
+    Write-Host "    [INFO] Диск $env:SystemDrive : $sysDiskLabel, $sysGB ГБ; ОЗП: $ramGB ГБ; $(if ($isLaptop) { 'ноутбук' } else { 'настільний ПК' })" -ForegroundColor DarkGray
+
+    # 1. SysMain: на HDD прискорює запуск програм — вимикаємо лише на SSD
+    if ($sysDiskIsSsd) {
+        Write-Host "    -> SSD: вимкнення SysMain (Superfetch)..." -ForegroundColor Gray
         Stop-Service "SysMain" -Force -ErrorAction SilentlyContinue
         Set-Service "SysMain" -StartupType Disabled -ErrorAction SilentlyContinue
+    } else {
+        Write-Host "    -> HDD: SysMain лишається увімкненим (прискорює запуск програм)..." -ForegroundColor Gray
+        Set-Service "SysMain" -StartupType Automatic -ErrorAction SilentlyContinue
+        Start-Service "SysMain" -ErrorAction SilentlyContinue
     }
 
-    # 2. Memory Compression
-    Write-Host "    -> Перевірка стиснення пам'яті (Memory Compression)..." -ForegroundColor Gray
+    # 2. Стиснення пам'яті: при малому обсязі ОЗП зменшує свопінг — вимикаємо лише від 16 ГБ
     try {
-        Disable-MMAgent -MemoryCompression -ErrorAction SilentlyContinue | Out-Null
+        if ($ramGB -ge 15) {   # 16 ГБ система показує як ~15.9
+            Write-Host "    -> ОЗП $ramGB ГБ: вимкнення стиснення пам'яті..." -ForegroundColor Gray
+            Disable-MMAgent -MemoryCompression -ErrorAction Stop | Out-Null
+        } else {
+            Write-Host "    -> ОЗП $ramGB ГБ: стиснення пам'яті лишається увімкненим (менше звернень до диска)..." -ForegroundColor Gray
+            Enable-MMAgent -MemoryCompression -ErrorAction Stop | Out-Null
+        }
     } catch {}
 
     # 3. NTFS LastAccess
     Write-Host "    -> Оптимізація операцій введення/виведення диска..." -ForegroundColor Gray
     & fsutil behavior set disablelastaccess 1 | Out-Null
 
-    # 4. Hiberfil
-    if (Test-Path "$env:SystemDrive\hiberfil.sys") {
-        Write-Host "    -> Вимкнення гібернації (видалення hiberfil.sys)..." -ForegroundColor Gray
+    # 4. Гібернація: на SSD вимикаємо (місце), на HDD лишаємо зменшений файл для швидкого запуску
+    if ($sysDiskIsSsd) {
+        Write-Host "    -> SSD: вимкнення гібернації (видалення hiberfil.sys)..." -ForegroundColor Gray
         & powercfg /h off | Out-Null
     } else {
-        Write-Host "    [OK] Гібернацію вже вимкнено (місце звільнено)." -ForegroundColor Green
+        Write-Host "    -> HDD: зменшена гібернація (швидкий запуск без повного hiberfil.sys)..." -ForegroundColor Gray
+        & powercfg /h on | Out-Null
+        & powercfg /h /type reduced | Out-Null
     }
+
+    # 4a. Схема живлення: настільний ПК — висока продуктивність, ноутбук — збалансована
+    $highPerf = "8c5e7fda-e8bf-4a96-9a85-cf5a1d6d1d1c"
+    $balanced = "381b4222-f694-41f0-9685-ff5bb260df2e"
+    if ($isLaptop) {
+        Write-Host "    -> Ноутбук: схема живлення «Збалансована»..." -ForegroundColor Gray
+        & powercfg /setactive $balanced | Out-Null
+    } else {
+        Write-Host "    -> Настільний ПК: схема живлення «Висока продуктивність»..." -ForegroundColor Gray
+        & powercfg /setactive $highPerf 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            & powercfg /duplicatescheme $highPerf $highPerf 2>$null | Out-Null
+            & powercfg /setactive $highPerf 2>$null | Out-Null
+        }
+    }
+
+    # 4b. Compact OS на малих дисках (до 64 ГБ): звільняє 2-3 ГБ, на HDD/eMMC ще й зменшує обсяг читання
+    if ($sysGB -gt 0 -and $sysGB -le 64) {
+        Write-Host "    -> Диск $sysGB ГБ: стиснення системних файлів (Compact OS, кілька хвилин)..." -ForegroundColor Gray
+        & compact.exe /compactos:always | Out-Null
+    }
+
+    # 4c. Microsoft Edge не висить у пам'яті після закриття
+    $edgePol = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
+    if (-not (Test-Path $edgePol)) { New-Item -Path $edgePol -Force | Out-Null }
+    Set-ItemProperty -Path $edgePol -Name "StartupBoostEnabled"   -Value 0 -Type DWord -Force | Out-Null
+    Set-ItemProperty -Path $edgePol -Name "BackgroundModeEnabled" -Value 0 -Type DWord -Force | Out-Null
+    Write-Host "    -> Edge: вимкнено Startup Boost і фонову роботу після закриття." -ForegroundColor Gray
 
     # 5. Visual Effects
     Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name "EnableTransparency" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
@@ -859,6 +930,70 @@ if ($doWinget) {
 Refresh-SystemPath
 $hasWinget = Test-Installed-WinGet
 
+# Встановлення пакета через WinGet; "вже встановлено / новішої версії немає" теж успіх
+function Install-WinGetPackage {
+    param([string]$Id, [string[]]$Extra = @())
+    $wg = Get-WinGetExe
+    if (-not $wg) { return $false }
+    & $wg install --id $Id -e --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity @Extra | Out-Host
+    # 0x8A15002B = новішої версії немає, 0x8A150061 = пакет уже встановлено
+    return ($LASTEXITCODE -in @(0, -1978335189, -1978335135))
+}
+
+# -------------------------------------------------------------------------
+# 3a. Середовища виконання: VC++ 2015-2022, .NET 10 Desktop Runtime, WebView2, DirectX, PowerShell 7
+# -------------------------------------------------------------------------
+if ($doRuntimes) {
+    Write-Host "[3a] Встановлення середовищ виконання (VC++, .NET 10, WebView2, DirectX, PowerShell 7)..." -ForegroundColor Cyan
+    $vcArgs  = "/install /quiet /norestart"
+    $netArgs = "/install /quiet /norestart"
+    $runtimes = @(
+        @{ Name = "Visual C++ 2015-2022 (x86)"; Id = "Microsoft.VCRedist.2015+.x86"; Extra = @()
+           Url = "https://aka.ms/vs/17/release/vc_redist.x86.exe"; Args = $vcArgs }
+    )
+    if ($is64Bit) {
+        $runtimes += @{ Name = "Visual C++ 2015-2022 (x64)"; Id = "Microsoft.VCRedist.2015+.x64"; Extra = @()
+                        Url = "https://aka.ms/vs/17/release/vc_redist.x64.exe"; Args = $vcArgs }
+    }
+    $runtimes += @{ Name = ".NET 10 Desktop Runtime ($sysArch)"; Id = "Microsoft.DotNet.DesktopRuntime.10"; Extra = @("--architecture", $sysArch)
+                    Url = "https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-$sysArch.exe"; Args = $netArgs }
+    if ($is64Bit) {
+        # 32-бітним .NET-програмам на 64-біт системі потрібен окремий x86-рантайм (--force: WinGet інакше вважає пакет уже встановленим)
+        $runtimes += @{ Name = ".NET 10 Desktop Runtime (x86, для 32-біт програм)"; Id = "Microsoft.DotNet.DesktopRuntime.10"; Extra = @("--architecture", "x86", "--force")
+                        Url = "https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x86.exe"; Args = $netArgs }
+    }
+    $runtimes += @{ Name = "WebView2 Runtime"; Id = "Microsoft.EdgeWebView2Runtime"; Extra = @()
+                    Url = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"; Args = "/silent /install" }
+    $runtimes += @{ Name = "DirectX End-User Runtime (June 2010)"; Id = "Microsoft.DirectX"; Extra = @(); Url = $null; Args = $null }
+    $runtimes += @{ Name = "PowerShell 7"; Id = "Microsoft.PowerShell"; Extra = @(); Url = $null; Args = $null }
+
+    $rtFailed = @()
+    foreach ($rt in $runtimes) {
+        Write-Host "    -> $($rt.Name)..." -ForegroundColor Gray
+        $ok = $false
+        if ($hasWinget) { $ok = Install-WinGetPackage -Id $rt.Id -Extra $rt.Extra }
+        if (-not $ok -and $rt.Url) {
+            Write-Host "       Резерв: офіційний інсталятор Microsoft..." -ForegroundColor DarkGray
+            $exe = Join-Path $env:TEMP ("myw10_rt_" + [guid]::NewGuid().ToString("N") + ".exe")
+            try {
+                Download-FastFile -Url $rt.Url -OutFile $exe
+                $p = Start-Process -FilePath $exe -ArgumentList $rt.Args -Wait -PassThru
+                # 1638 = уже встановлено новішу версію, 3010 = потрібне перезавантаження
+                $ok = ($p.ExitCode -in @(0, 1638, 3010))
+            } catch {
+                Write-Host "       [УВАГА] $($_.Exception.Message)" -ForegroundColor Yellow
+            } finally {
+                Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if ($ok) { Write-Host "    [OK] $($rt.Name)" -ForegroundColor Green }
+        else { Write-Host "    [УВАГА] $($rt.Name) не встановлено." -ForegroundColor Yellow; $rtFailed += $rt.Name }
+    }
+    if ($rtFailed.Count -eq 0) { Write-Host "    [OK] Усі середовища виконання встановлено." -ForegroundColor Green }
+    else { Write-Host "    [УВАГА] Не встановлено: $($rtFailed -join ', ')" -ForegroundColor Yellow }
+    Write-Host ""
+}
+
 # -------------------------------------------------------------------------
 # 4. Встановлення Windows Terminal (через WinGet, резерв — PreinstallKit)
 # -------------------------------------------------------------------------
@@ -1134,6 +1269,23 @@ if ($doWpd) {
             Write-Host "    [УВАГА] Помилка встановлення WPD: $($_.Exception.Message)" -ForegroundColor Yellow
         } finally {
             Remove-Item -LiteralPath $wpdTempZip -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Host ""
+}
+
+# -------------------------------------------------------------------------
+# 9a. Легкі замінники програм, яких немає в LTSC (через WinGet)
+# -------------------------------------------------------------------------
+if ($doLightApps.Count -gt 0) {
+    Write-Host "[9a] Встановлення легких програм через WinGet..." -ForegroundColor Cyan
+    if (-not $hasWinget) {
+        Write-Host "    [УВАГА] WinGet недоступний — пропуск ($(@($doLightApps | ForEach-Object { $_.Id }) -join ', '))." -ForegroundColor Yellow
+    } else {
+        foreach ($la in $doLightApps) {
+            Write-Host "    -> $($la.Name)..." -ForegroundColor Gray
+            if (Install-WinGetPackage -Id $la.Id) { Write-Host "    [OK] $($la.Id)" -ForegroundColor Green }
+            else { Write-Host "    [УВАГА] $($la.Id) не встановлено (код $LASTEXITCODE)." -ForegroundColor Yellow }
         }
     }
     Write-Host ""

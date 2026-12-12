@@ -27,14 +27,18 @@
 5. **Єдиний конвеєр обробки образу (`scripts\build_pipeline.ps1`):**
    - Перевіряє вільне місце на диску (рекомендовано `>= 15 ГБ`).
    - Монтує та розпаковує ISO у `work\ISO_Files\`, прибирає `Read-Only`, за потреби конвертує вихідний `install.esd` у `install.wim` і визначає архітектуру (`x86`/`x64`) з самого `install.wim` (якщо не вдалося — зупиняється, а не вгадує); лише після цього завантажує оновлення для цієї архітектури.
-   - Інтегрує драйвери `drivers\<arch>\` (за наявності `.inf`) у `boot.wim` (індекси `1` WinPE та `2` Setup).
+   - Бере найновіші `.msu` потрібної архітектури: LCU (+SSU), `.NET 4.8.1` (KB5011048), `.NET CU` (ndp481); якщо чогось бракує — збирання зупиняється (обхід: `-AllowMissingUpdates`). Додатково завантажує **Setup DU** і **Safe OS DU** (тип визначається за описом у каталозі) та офіційний **Microsoft Defender update kit**.
+   - Перевіряє цифровий підпис **Microsoft Corporation** кожного `.msu`/`.cab` і скрипта Defender; недійсний підпис зупиняє збирання.
+   - Розпаковує Setup DU у `sources\` інсталятора.
+   - Оновлює `boot.wim` (усі індекси: `1` WinPE, `2` Setup): SSU + LCU + драйвери `drivers\<arch>\`, `/ResetBase`, повторне стиснення.
    - Монтує `install.wim` (індекс `1`) у `mount\` і за **один прохід**:
      - обов'язково вмикає `.NET Framework 3.5` із `sources\sxs` (до оновлень, щоб .NET CU пропатчив і 3.5);
-     - бере найновіші `.msu` потрібної архітектури: LCU (+SSU), `.NET 4.8.1` (KB5011048), `.NET CU` (ndp481); якщо чогось бракує — збирання зупиняється (обхід: `-AllowMissingUpdates`); розпаковує їх і двоетапно інтегрує спочатку `SSU-*.cab`, потім `LCU` та `.NET` (`*.cab`), після чого показує список інтегрованих пакетів і збірку ядра «до → після»;
+     - інтегрує спочатку `SSU-*.cab`, потім `LCU` та `.NET` (`*.cab`), після чого показує збірку ядра «до → після» і перевіряє стан NetFx3 та пакети `RollupFix` / `KB5011048` / `DotNetRollup`;
+     - оновлює середовище відновлення `Windows\System32\Recovery\winre.wim`: SSU + Safe OS DU, `/ResetBase`, повторне стиснення;
      - додає драйвери `drivers\<arch>\`;
      - застосовує офлайн-твіки реєстру (`AllowTelemetry=0`, `DODownloadMode=0`, `DisableWindowsConsumerFeatures=1`, `DiagTrack\Start=4`, `StartupDelayInMSec=0`);
      - очищує `WinSxS` (`DISM /StartComponentCleanup`, без `/ResetBase` для стабільної роботи подальшого Windows Update).
-   - Зберігає `install.wim` і стискає його в `install.esd` (`/Compress:recovery`).
+   - Зберігає `install.wim`, застосовує до нього Microsoft Defender update kit (`DefenderUpdateWinImage.ps1`), виводить підсумок усього інтегрованого й стискає образ в `install.esd` (`/Compress:recovery`).
    - Копіює `scripts\post_install.ps1` у корінь ISO та в `sources\$OEM$\$1\post_install.ps1`, створює ярлик `Install_Apps.cmd` на спільному Робочому столі, а також зберігає резервну теку драйверів у `ISO_Files\drivers\`.
    - Збирає завантажувальний ISO (`BIOS + UEFI`) у `output\Win10_IoT_LTSC_2021_<arch>_<YYYY-MM>.iso` за допомогою `tools\oscdimg.exe`, обчислює `SHA256` і прибирає тимчасові `work\` та `mount\`.
 6. **Післявстановлювальне налаштування на цільовому ПК (`C:\post_install.ps1`):**
@@ -63,8 +67,9 @@
 ## 3. Повний перелік оптимізацій та модифікацій
 
 ### Оптимізації системи (`post_install.ps1` — розділ `[2]`)
-* **Пам'ять і CPU:** вимикає `SysMain` (Superfetch), стиснення пам'яті `MemoryCompression`, налаштовує `SvcHostSplitThresholdInKB` під фактичний обсяг ОЗП (`Win32_PhysicalMemory`) для зменшення кількості процесів `svchost.exe`.
-* **Диск і сховище:** вимикає запис `NTFS LastAccess`, гібернацію (`powercfg /h off`, видалення `hiberfil.sys`), зарезервоване сховище (`ReservedStorage=Disabled` через `DISM`, звільняє 7–10 ГБ), очищує кеш папок Провідника (`Bags`, `BagMRU`).
+* **Під залізо:** визначає тип системного диска (SSD/eMMC чи HDD), обсяг ОЗП, розмір `C:` і чи це ноутбук. `SysMain` вимикається лише на SSD (на HDD прискорює запуск програм); стиснення пам'яті вимикається лише при ОЗП ≥ 16 ГБ; гібернація на SSD вимикається, на HDD стає зменшеною (`powercfg /h /type reduced`); схема живлення — «Висока продуктивність» для настільних ПК і «Збалансована» для ноутбуків; на дисках до 64 ГБ вмикається `Compact OS`; для Edge вимикаються `StartupBoost` і фонова робота.
+* **Пам'ять і CPU:** налаштовує `SvcHostSplitThresholdInKB` під фактичний обсяг ОЗП (`Win32_PhysicalMemory`) для зменшення кількості процесів `svchost.exe`.
+* **Диск і сховище:** вимикає запис `NTFS LastAccess`, зарезервоване сховище (`ReservedStorage=Disabled` через `DISM`, звільняє 7–10 ГБ), очищує кеш папок Провідника (`Bags`, `BagMRU`).
 * **Інтерфейс та служби:** вимикає прозорість, анімацію вікон (`MinAnimate="0"`), `GameDVR`, прибирає затримки перетягування вікон і меню (`DragFullWindows="0"`, `MenuShowDelay="200"`, `UserPreferencesMask`, `KeyboardDelay="0"`), переводить `MapsBroker`/`StorSvc` у `Manual` і вимикає `CscService`/`SharedAccess`.
 * **Пошук і панель задач:** служба індексування `WSearch` працює (`Automatic`), індексування диска `C:` дозволено, тож програму в Пуску можна знайти простим набором назви. З панелі задач прибрано поле пошуку (`SearchboxTaskbarMode=0`), кнопку «Подання завдань» (`ShowTaskViewButton=0`) і «Провести нараду» (`HideSCAMeetNow=1`). Діє для поточного, усіх наявних і нових користувачів (`C:\Users\Default\NTUSER.DAT`).
 * **Робоче середовище та браузер:** додає значки «Цей ПК» та «Мої файли» на Робочий стіл для всіх користувачів, вмикає Windows Update + Microsoft Update (`IsContinuousInnovationOptedIn=1`) і налаштовує **Firefox** на легкий кодек **H.264** на YouTube (вимикає важкі AV1/VP9 через `policies.json`).
@@ -82,6 +87,8 @@
 | **WinGet** | Офіційний пакетний менеджер Microsoft; ставиться першим кроком в авто-режимі. У LTSC немає Microsoft Store, тому разом з `App Installer` встановлюються його «Store-залежності» з `DesktopAppInstaller_Dependencies.zip` (`VCLibs`, `UI.Xaml`, `WindowsAppRuntime`): provisioning для нових користувачів + реєстрація для поточного. |
 | **Windows Terminal** | Сучасний термінал із вкладками та коректним UTF-8. Ставиться через `winget install Microsoft.WindowsTerminal`, резерв — офіційний `Windows10_PreinstallKit` (із `VCLibs` та `UI.Xaml`). Додає пункт «Відкрити у Windows Terminal»; заміна консолі за замовчуванням є лише з Windows 11 22H2, у Windows 10 її немає. |
 | **Microsoft Office LTSC 2024 Professional Plus (UA)** | `ProPlus2024Volume` через ODT (канал `PerpetualVL2024`, `x86`/`x64`, українською). `MondoVolume` прибрано: актуальний ODT відхиляє його з помилкою «Invalid product MondoVolume specified». Активація — через ваш KMS/MAK. |
+| **Середовища виконання** (`[3a]`) | Visual C++ 2015–2022 (`x86`/`x64`), .NET 10 Desktop Runtime (`x64` + `x86`), WebView2, DirectX June 2010, PowerShell 7 — через WinGet, для VC++/.NET/WebView2 є резерв з офіційних посилань Microsoft. |
+| **Легкі програми** (`[9a]`, інтерактивний режим) | IrfanView, MPC-HC, Everything, Notepad++ замість відсутніх у LTSC «Фотографій», «Кіно й ТБ», швидкого пошуку та редактора. |
 | **PDF Viewer** | Перегляд і друк PDF-документів (SumatraPDF для максимальної легкості на слабких ПК або Adobe Reader за вибором). |
 | **7-Zip** | Швидкий, легкий безкоштовний архіватор (`7z`, `zip`, `rar`, `iso` тощо) з мінімальним навантаженням на CPU та RAM. |
 | **Mozilla Firefox (MSI)** | Надійний браузер з автоматичним налаштуванням `policies.json` під **H.264** на YouTube (вимикає важкі AV1/VP9, прибираючи гальмування відео на старих процесорах). |

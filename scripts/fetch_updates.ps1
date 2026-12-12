@@ -3,6 +3,7 @@
     [string]$Arch = "x86",
     [string]$WindowsVersion = "21H2",
     [switch]$IncludePreview,
+    [switch]$IncludeDynamic,
     [switch]$CheckOnly
 )
 
@@ -25,7 +26,9 @@ function Find-LatestCatalogUpdate {
         [string]$Label,
         [string]$RequiredArch = "x86",
         [switch]$IsDotNet,
-        [switch]$AllowPreview
+        [switch]$AllowPreview,
+        [switch]$AllowDynamic,
+        [switch]$ReturnAll
     )
 
     $searchUrl = "https://www.catalog.update.microsoft.com/Search.aspx?q=" + [Uri]::EscapeDataString($Query)
@@ -45,7 +48,7 @@ function Find-LatestCatalogUpdate {
         $title = [System.Net.WebUtility]::HtmlDecode(($titleMatch.Groups[1].Value -replace '<[^>]+>', '').Trim())
 
         if (-not $AllowPreview -and $title -match '\bPreview\b') { continue }
-        if ($title -match '\bDynamic\b') { continue }
+        if (-not $AllowDynamic -and $title -match '\bDynamic\b') { continue }
 
         if ($IsDotNet) {
             # У каталозі Microsoft для x86-пакетів .NET не пише "x86", а для x64/ARM64 пише явно
@@ -81,6 +84,7 @@ function Find-LatestCatalogUpdate {
     }
 
     if ($candidates.Count -eq 0) { return $null }
+    if ($ReturnAll) { return @($candidates | Sort-Object Date -Descending) }
     return ($candidates | Sort-Object Date -Descending | Select-Object -First 1)
 }
 
@@ -161,4 +165,55 @@ foreach ($q in $queries) {
 
 if (-not $foundAny) {
     Write-Host "    [INFO] Використовуватимуться локальні .msu/.cab файли, якщо вони є в $TargetDir." -ForegroundColor Yellow
+}
+
+# -------------------------------------------------------------------------
+# Dynamic Update: Setup DU (файли інсталятора в sources\) та Safe OS DU (WinRE).
+# Тип видно лише в описі на сторінці деталей каталогу (SetupUpdate / SafeOSUpdate / ComponentUpdate).
+# -------------------------------------------------------------------------
+function Get-CatalogUpdateDescription([string]$UpdateId) {
+    try {
+        $r = Invoke-WebRequest -Uri "https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=$UpdateId" -Headers $headers -UseBasicParsing -TimeoutSec 30
+        $m = [regex]::Match($r.Content, 'id="ScopedViewHandler_desc">\s*([^<]*)<')
+        if ($m.Success) { return $m.Groups[1].Value.Trim().TrimEnd(':') }
+    } catch {}
+    return ""
+}
+
+if ($IncludeDynamic) {
+    Write-Host "    -> Пошук Dynamic Update (Setup DU / Safe OS DU) для $archNorm..." -ForegroundColor Gray
+    try {
+        $duAll = @(Find-LatestCatalogUpdate -Query "Dynamic Update for Windows 10 Version $WindowsVersion for $archNorm-based Systems" -Label "Dynamic Update" -RequiredArch $archNorm -AllowDynamic -ReturnAll)
+        $wanted = @{ "setupdu" = $null; "safeos" = $null }
+        # Лише клієнтські "YYYY-MM Dynamic Update for Windows 10 ..." (без серверних і "Dynamic Cumulative Update")
+        $duClient = @($duAll | Where-Object { $_.Title -match '(?i)Dynamic Update for Windows 10 Version' -and $_.Title -notmatch '(?i)Cumulative' })
+        foreach ($du in ($duClient | Select-Object -First 8)) {
+            if ($wanted["setupdu"] -and $wanted["safeos"]) { break }
+            $desc = Get-CatalogUpdateDescription $du.UpdateId
+            # За документацією Microsoft: Setup DU = "SetupUpdate", Safe OS DU = "ComponentUpdate"
+            $kind = if ($desc -match '(?i)^SetupUpdate') { "setupdu" } elseif ($desc -match '(?i)^ComponentUpdate|safe\s*os') { "safeos" } else { $null }
+            Write-Host "       $($du.Title) -> $(if ($desc) { $desc } else { '?' })" -ForegroundColor DarkGray
+            if ($kind -and -not $wanted[$kind]) { $wanted[$kind] = $du }
+        }
+        foreach ($kind in @("setupdu", "safeos")) {
+            $du = $wanted[$kind]
+            if (-not $du) { Write-Host "       [INFO] $kind для $archNorm у каталозі не знайдено — пропуск." -ForegroundColor Yellow; continue }
+            $kindDir = Join-Path $TargetDir "dynamic\$kind"
+            if (-not (Test-Path $kindDir)) { New-Item -ItemType Directory -Path $kindDir -Force | Out-Null }
+            Write-Host "       Знайдено [$kind]: $($du.Title)" -ForegroundColor Cyan
+            foreach ($u in (Get-CatalogDownloadUrls -UpdateId $du.UpdateId)) {
+                $fileName = [System.IO.Path]::GetFileName(([Uri]$u).AbsolutePath)
+                $destPath = Join-Path $kindDir $fileName
+                if (Test-Path $destPath) { Write-Host "       [OK] Уже в кеші: $fileName" -ForegroundColor Green; continue }
+                if ($CheckOnly) { Write-Host "       [CHECK] $u" -ForegroundColor Green; continue }
+                # Лишаємо в теці тільки актуальний пакет цього типу
+                Get-ChildItem -Path $kindDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+                Write-Host "       -> Завантаження $fileName..." -ForegroundColor Gray
+                Invoke-WebRequest -Uri $u -OutFile $destPath -UseBasicParsing -TimeoutSec 600
+                Write-Host "       [OK] Збережено: $destPath" -ForegroundColor Green
+            }
+        }
+    } catch {
+        Write-Host "       [УВАГА] Помилка пошуку Dynamic Update: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
 }

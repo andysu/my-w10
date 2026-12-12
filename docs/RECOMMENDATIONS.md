@@ -16,7 +16,7 @@ Status of `my-w10` as of December 2026. Every recommendation of the earlier repo
 | **Safe OS Dynamic Update** + SSU | `winre.wim` (recovery environment) | if in the catalog |
 | **Setup Dynamic Update** | setup `sources\` | if in the catalog |
 | **Microsoft Defender update kit** (platform, engine, signatures) | `install.wim` | if available |
-| Storage drivers `drivers\<arch>\` | `install.wim`, `boot.wim` | if present |
+| Storage drivers `drivers\<arch>\` (Intel RST AHCI; on `x64` also Intel RST VMD for 11th gen and newer) | `install.wim`, `boot.wim`, WinPE | if present |
 
 - Updates and drivers are downloaded **only after** the architecture is read from `install.wim`.
 - The Dynamic Update type comes from the catalog description: `SetupUpdate` → Setup DU, `ComponentUpdate` → Safe OS DU. Server packages and "Dynamic Cumulative Update" entries are skipped.

@@ -39,7 +39,10 @@ DISM writes tens of thousands of small files while it services an image. On an o
 
 ## Drivers
 
-Only the storage drivers in `drivers\<arch>\` (Intel RST) are integrated. Network drivers are not: after setup, Windows Update installs drivers for devices that have none.
+Only the storage drivers in `drivers\<arch>\` are integrated, so that setup sees the disk. Network drivers are not: after setup, Windows Update installs drivers for devices that have none.
+- `x86`: Intel RST 14.8 AHCI (SATA controllers of older chipsets).
+- `x64`: Intel RST 14.8 AHCI, plus **Intel RST VMD** (`iaStorVD`, WHQL packages from the Microsoft Update Catalog). Laptops with Intel 11th gen and newer (Dell, HP, Lenovo…) often ship with Intel VMD on, and without this driver setup finds no NVMe disk. RST VMD `19.5.7.1058` covers Tiger Lake (11th gen); `20.2.6.1025` covers Alder Lake, Raptor Lake, Meteor Lake and Arrow Lake (12th gen to Core Ultra 200). Where both match, Windows picks the newer one.
+- **No `x86` VMD driver exists**, and these laptops are UEFI-only (no CSM), so they cannot run 32-bit Windows 10: install `x64`. If setup still finds no disk, turn VMD off in the BIOS (for example `Storage → AHCI/NVMe`).
 - For `x86`, drivers do not need a signature (per Microsoft's DISM documentation, one is required only for 64-bit images). Any `.inf` driver placed in `drivers\<arch>\<name>\` is added to `install.wim` and `boot.wim`.
 
 How Windows Update delivers drivers after setup, and what `post_install.ps1` adds:

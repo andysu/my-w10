@@ -64,6 +64,8 @@ The project targets the Ukrainian (`uk-ua`) edition. For other languages see [Bu
 | `scripts/post_install.ps1` | Interactive post-setup configuration: optimizations, privacy, drivers from Windows Update, software |
 | `drivers/x86/Intel_RST_14.8.18.1066_32bit_AHCI/` | Modified signed Intel RST `x86` driver (`iaAHCIC.inf`, `iaStorA.sys`, `iaStorF.sys`, certificate `Win-RAID CA.cer`) |
 | `drivers/x64/Intel_RST_14.8.16.1063_64bit_AHCI/` | Official WHQL Intel RST `x64` driver from the Microsoft Update Catalog (`iaahcic.inf`, `iaStorA.sys`, `iaStorF.sys`, `iaAHCIC.cat`) |
+| `drivers/x64/Intel_RST_VMD_19.5.7.1058_64bit/` | WHQL Intel RST VMD driver (`iaStorVD.inf`) from the Microsoft Update Catalog: Tiger Lake (`DEV_9A0B`), also Alder / Raptor Lake |
+| `drivers/x64/Intel_RST_VMD_20.2.6.1025_64bit/` | WHQL Intel RST VMD driver (`iaStorVD.inf`, Windows 10 19041+) from the Microsoft Update Catalog: Alder Lake, Raptor Lake, Meteor Lake, Arrow Lake (`DEV_467F`, `A77F`, `7D0B`, `AD0B`) |
 | `tools/oscdimg.exe` | Creates the bootable ISO (`BIOS + UEFI`) |
 
 ---

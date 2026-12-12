@@ -5,3 +5,4 @@ work/
 mount/
 *.iso
 *.qcow2
+drivers_net/

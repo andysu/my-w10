@@ -35,7 +35,7 @@ function Find-LatestCatalogUpdate {
     $resp = Invoke-WebRequest -Uri $searchUrl -Headers $headers -UseBasicParsing -TimeoutSec 30
     $html = $resp.Content
 
-    # Шукаємо рядки таблиці оновлень: <tr id="<guid>_R..."> ... </tr>
+    # Find the update table rows: <tr id="<guid>_R..."> ... </tr>
     $rowMatches = [regex]::Matches($html, '<tr[^>]+id="([0-9a-fA-F-]{36})_R\d+"[^>]*>(.*?)</tr>', [System.Text.RegularExpressions.RegexOptions]::Singleline)
     $candidates = @()
 
@@ -51,7 +51,7 @@ function Find-LatestCatalogUpdate {
         if (-not $AllowDynamic -and $title -match '\bDynamic\b') { continue }
 
         if ($IsDotNet) {
-            # У каталозі Microsoft для x86-пакетів .NET не пише "x86", а для x64/ARM64 пише явно
+            # The Microsoft catalog does not write "x86" for x86 .NET packages, but names x64/ARM64 explicitly
             if ($RequiredArch -eq "x86") {
                 if ($title -match '\b(x64|ARM64)\b') { continue }
             } else {
@@ -61,7 +61,7 @@ function Find-LatestCatalogUpdate {
             if ($title -notmatch "$RequiredArch-based") { continue }
         }
 
-        # Витягуємо дату з колонки таблиці або з префіксу YYYY-MM у назві
+        # Take the date from the table column or from the YYYY-MM prefix of the title
         $parsedDate = [datetime]::MinValue
         $dateMatch = [regex]::Match($rowHtml, '(\d{1,2}/\d{1,2}/\d{4})|(\d{4}\.\d{2}\.\d{2})')
         if ($dateMatch.Success) {
@@ -168,8 +168,8 @@ if (-not $foundAny) {
 }
 
 # -------------------------------------------------------------------------
-# Dynamic Update: Setup DU (файли інсталятора в sources\) та Safe OS DU (WinRE).
-# Тип видно лише в описі на сторінці деталей каталогу (SetupUpdate / SafeOSUpdate / ComponentUpdate).
+# Dynamic Update: Setup DU (setup files in sources\) and Safe OS DU (WinRE).
+# The type is shown only in the description on the catalog details page (SetupUpdate / SafeOSUpdate / ComponentUpdate).
 # -------------------------------------------------------------------------
 function Get-CatalogUpdateDescription([string]$UpdateId) {
     try {
@@ -185,12 +185,12 @@ if ($IncludeDynamic) {
     try {
         $duAll = @(Find-LatestCatalogUpdate -Query "Dynamic Update for Windows 10 Version $WindowsVersion for $archNorm-based Systems" -Label "Dynamic Update" -RequiredArch $archNorm -AllowDynamic -ReturnAll)
         $wanted = @{ "setupdu" = $null; "safeos" = $null }
-        # Лише клієнтські "YYYY-MM Dynamic Update for Windows 10 ..." (без серверних і "Dynamic Cumulative Update")
+        # Client "YYYY-MM Dynamic Update for Windows 10 ..." only (no server ones and no "Dynamic Cumulative Update")
         $duClient = @($duAll | Where-Object { $_.Title -match '(?i)Dynamic Update for Windows 10 Version' -and $_.Title -notmatch '(?i)Cumulative' })
         foreach ($du in ($duClient | Select-Object -First 8)) {
             if ($wanted["setupdu"] -and $wanted["safeos"]) { break }
             $desc = Get-CatalogUpdateDescription $du.UpdateId
-            # За документацією Microsoft: Setup DU = "SetupUpdate", Safe OS DU = "ComponentUpdate"
+            # Per Microsoft documentation: Setup DU = "SetupUpdate", Safe OS DU = "ComponentUpdate"
             $kind = if ($desc -match '(?i)^SetupUpdate') { "setupdu" } elseif ($desc -match '(?i)^ComponentUpdate|safe\s*os') { "safeos" } else { $null }
             Write-Host "       $($du.Title) -> $(if ($desc) { $desc } else { '?' })" -ForegroundColor DarkGray
             if ($kind -and -not $wanted[$kind]) { $wanted[$kind] = $du }
@@ -206,7 +206,7 @@ if ($IncludeDynamic) {
                 $destPath = Join-Path $kindDir $fileName
                 if (Test-Path $destPath) { Write-Host "       [OK] Уже в кеші: $fileName" -ForegroundColor Green; continue }
                 if ($CheckOnly) { Write-Host "       [CHECK] $u" -ForegroundColor Green; continue }
-                # Лишаємо в теці тільки актуальний пакет цього типу
+                # Keep only the current package of this type in the folder
                 Get-ChildItem -Path $kindDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
                 Write-Host "       -> Завантаження $fileName..." -ForegroundColor Gray
                 Invoke-WebRequest -Uri $u -OutFile $destPath -UseBasicParsing -TimeoutSec 600

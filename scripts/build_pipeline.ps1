@@ -5,7 +5,9 @@
     [string]$IsoPath,
     [string]$TargetArch = "auto",
     [switch]$KeepWork,
-    [switch]$AllowMissingUpdates
+    [switch]$AllowMissingUpdates,
+    [switch]$NoResetBase,    # skip /ResetBase on install.wim (keeps integrated updates removable)
+    [switch]$KeepSxs         # keep sources\sxs on the ISO
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,14 +30,14 @@ $outputIsoPrefix = if ($cfg -and $cfg.outputIsoPrefix) { [string]$cfg.outputIsoP
 if (-not (Test-Path $IsoPath)) { throw "ISO файл не знайдено: $IsoPath" }
 if (-not (Test-Path $oscdimg)) { throw "Не знайдено oscdimg.exe: $oscdimg" }
 
-# 1. Перевірка вільного місця (мінімум 15 ГБ)
+# 1. Check free disk space (at least 15 GB)
 $driveRoot = [System.IO.Path]::GetPathRoot((Resolve-Path $WorkDir).Path)
 $driveInfo = Get-PSDrive -Name $driveRoot.TrimEnd(':\') -ErrorAction SilentlyContinue
 if ($driveInfo -and ($driveInfo.Free / 1GB) -lt 15) {
     Write-Host "    [УВАГА] На диску $driveRoot менше 15 ГБ вільного місця ($([math]::Round($driveInfo.Free / 1GB, 1)) ГБ)." -ForegroundColor Yellow
 }
 
-# Підготовка чистих робочих тек
+# Prepare clean work folders
 foreach ($d in @($workRoot, $mountDir)) {
     if (Test-Path $d) { Remove-Item -Path $d -Recurse -Force -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Path $d -Force | Out-Null
@@ -43,7 +45,7 @@ foreach ($d in @($workRoot, $mountDir)) {
 New-Item -ItemType Directory -Path $isoDir -Force | Out-Null
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 
-# 2. Розпакування вихідного ISO
+# 2. Extract the source ISO
 Write-Host "    -> Монтування та розпакування ISO: $IsoPath" -ForegroundColor Cyan
 $mountedIso = $null
 try {
@@ -60,7 +62,7 @@ try {
     }
 }
 
-# Зняття атрибутів Read-Only
+# Clear Read-Only attributes
 Get-ChildItem -Path $isoDir -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
     try { $_.Attributes = $_.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly) } catch {}
 }
@@ -69,7 +71,7 @@ $wimFile = Join-Path $isoDir "sources\install.wim"
 $esdFile = Join-Path $isoDir "sources\install.esd"
 $bootWim = Join-Path $isoDir "sources\boot.wim"
 
-# Якщо у вихідному ISO install.esd — експортуємо у install.wim
+# If the source ISO has install.esd, export it to install.wim
 if (-not (Test-Path $wimFile) -and (Test-Path $esdFile)) {
     Write-Host "    -> Конвертація вихідного install.esd у install.wim..." -ForegroundColor Gray
     & dism.exe /Export-Image /SourceImageFile:"$esdFile" /SourceIndex:1 /DestinationImageFile:"$wimFile" /Compress:max
@@ -78,7 +80,7 @@ if (-not (Test-Path $wimFile) -and (Test-Path $esdFile)) {
 }
 if (-not (Test-Path $wimFile)) { throw "Не знайдено install.wim у розпакованому ISO." }
 
-# 3. Визначення архітектури образу — ВИКЛЮЧНО з install.wim (оновлення качаються лише після цього)
+# 3. Detect the image architecture ONLY from install.wim (updates are downloaded only after this)
 $wimInfo = (& dism.exe /English /Get-WimInfo /WimFile:"$wimFile" /Index:1) -join "`n"
 $detectedArch = $null
 if ($wimInfo -match 'Architecture\s*:\s*(\S+)') {
@@ -92,7 +94,7 @@ if ($TargetArch -in @("x86", "x64") -and $TargetArch -ne $detectedArch) {
 }
 Write-Host "    [OK] Архітектура образу (з install.wim): $detectedArch" -ForegroundColor Green
 
-# 3a. Завантаження оновлень саме для цієї архітектури (кеш у updates\<arch>\ не перекачується)
+# 3a. Download updates for this architecture (the updates\<arch>\ cache is not downloaded again)
 $updatesArchDir = Join-Path $updatesRootDir $detectedArch
 $fetchScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
 $winVer = if ($cfg -and $cfg.windowsVersion) { [string]$cfg.windowsVersion } else { "21H2" }
@@ -103,7 +105,7 @@ if (Test-Path $fetchScript) {
     Write-Host "    [УВАГА] Не знайдено $fetchScript — використовую лише кеш $updatesArchDir." -ForegroundColor Yellow
 }
 
-# 3b. Вибір обов'язкового набору: найновіші LCU (+SSU всередині), .NET 4.8.1 (KB5011048), .NET CU (ndp481)
+# 3b. Pick the mandatory set: newest LCU (+SSU inside), .NET 4.8.1 (KB5011048), .NET CU (ndp481)
 function Get-KbNumber([System.IO.FileInfo]$File) {
     if ($File.Name -match '(?i)-kb(\d+)') { return [int64]$matches[1] } else { return [int64]0 }
 }
@@ -117,7 +119,7 @@ function Select-RequiredUpdates {
     $net481 = $mine | Where-Object { $_.Name -match '(?i)-kb5011048-' } | Select-Object -First 1
     $netCu  = $mine | Where-Object { $_.Name -match '(?i)-ndp481' -and $_.Name -notmatch '(?i)-kb5011048-' } |
         Sort-Object { Get-KbNumber $_ } -Descending | Select-Object -First 1
-    # LCU: усе, що не .NET; з кількох місяців у кеші беремо найновіший (найбільший номер KB)
+    # LCU: everything that is not .NET; of several months in the cache take the newest (highest KB number)
     $lcu    = $mine | Where-Object { $_.Name -notmatch '(?i)-ndp\d*|-kb5011048-' } |
         Sort-Object { Get-KbNumber $_ } -Descending | Select-Object -First 1
     return [PSCustomObject]@{ LCU = $lcu; Net481 = $net481; NetCU = $netCu }
@@ -141,7 +143,7 @@ if ($missing.Count -gt 0) {
     Write-Host "    [УВАГА] Продовжую без них (-AllowMissingUpdates)." -ForegroundColor Yellow
 }
 
-# Порядок: LCU (SSU -> LCU) -> .NET 4.8.1 -> .NET CU
+# Order: LCU (SSU -> LCU) -> .NET 4.8.1 -> .NET CU
 $msuFiles = @($req.LCU, $req.Net481, $req.NetCU | Where-Object { $_ })
 Write-Host "    [OK] Оновлення для інтеграції ($detectedArch):" -ForegroundColor Green
 $msuFiles | ForEach-Object { Write-Host "         - $($_.Name)" -ForegroundColor Gray }
@@ -149,7 +151,21 @@ $msuFiles | ForEach-Object { Write-Host "         - $($_.Name)" -ForegroundColor
 $driversArchDir = Join-Path $WorkDir "drivers\$detectedArch"
 $hasDrivers = (Test-Path $driversArchDir) -and (@(Get-ChildItem -Path $driversArchDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
 
-# 3c. Цифрові підписи: усе, що потрапляє в образ, має бути підписане Microsoft
+# 3b'. Wired Ethernet drivers (onboard / PCI / PCIe) from the Microsoft Update Catalog, so the internet works right after setup.
+# install.wim only: setup does not need a network. WHQL packages signed by Microsoft; cache in drivers_net\<arch>\.
+$netDriversDir = Join-Path $WorkDir "drivers_net\$detectedArch"
+$netFetch = Join-Path $WorkDir "scripts\fetch_net_drivers.ps1"
+$netList = Join-Path $WorkDir "config\net_drivers.json"
+if ((Test-Path $netFetch) -and (Test-Path $netList)) {
+    try {
+        & $netFetch -TargetDir $netDriversDir -Arch $detectedArch -ConfigPath $netList
+    } catch {
+        Write-Host "    [УВАГА] Мережеві драйвери не оновлено: $($_.Exception.Message) — використовую кеш." -ForegroundColor Yellow
+    }
+}
+$hasNetDrivers = (Test-Path $netDriversDir) -and (@(Get-ChildItem -Path $netDriversDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
+
+# 3c. Digital signatures: everything that goes into the image must be signed by Microsoft
 function Assert-MicrosoftSigned([string]$Path) {
     $sig = Get-AuthenticodeSignature -LiteralPath $Path
     if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
@@ -159,7 +175,7 @@ function Assert-MicrosoftSigned([string]$Path) {
 Write-Host "    -> Перевірка цифрових підписів Microsoft..." -ForegroundColor Cyan
 foreach ($m in $msuFiles) { Assert-MicrosoftSigned $m.FullName }
 
-# 3d. Dynamic Update: Setup DU (-> sources\) і Safe OS DU (-> WinRE). Бажані, але не обов'язкові.
+# 3d. Dynamic Update: Setup DU (-> sources\) and Safe OS DU (-> WinRE). Wanted, but not mandatory.
 function Get-NewestCab([string]$Dir) {
     Get-ChildItem -Path $Dir -Filter "*.cab" -ErrorAction SilentlyContinue | Sort-Object { Get-KbNumber $_ } -Descending | Select-Object -First 1
 }
@@ -167,12 +183,12 @@ $setupDuCab  = Get-NewestCab (Join-Path $updatesArchDir "dynamic\setupdu")
 $safeOsDuCab = Get-NewestCab (Join-Path $updatesArchDir "dynamic\safeos")
 foreach ($c in @($setupDuCab, $safeOsDuCab) | Where-Object { $_ }) { Assert-MicrosoftSigned $c.FullName }
 
-# 3e. Офіційний Microsoft Defender update kit для інсталяційних образів (платформа + рушій + сигнатури)
+# 3e. Official Microsoft Defender update kit for installation images (platform + engine + signatures)
 function Get-DefenderKit {
     $defDir = Join-Path $updatesArchDir "defender"
     New-Item -ItemType Directory -Path $defDir -Force | Out-Null
     try {
-        # fwlink x64 віддає актуальну packageVersion; той самий номер діє і для x86
+        # the x64 fwlink returns the current packageVersion; the same number works for x86
         $probe = (Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?linkid=2144531" -Method Head -UseBasicParsing -TimeoutSec 60).BaseResponse.ResponseUri.AbsoluteUri
         if ($probe -match 'packageVersion=([0-9.]+)') {
             $ver = $matches[1]
@@ -203,7 +219,7 @@ if ($defKit) {
 }
 Write-Host "    [OK] Підписи перевірено. Setup DU: $(if ($setupDuCab) { $setupDuCab.Name } else { 'немає' }); Safe OS DU: $(if ($safeOsDuCab) { $safeOsDuCab.Name } else { 'немає' }); Defender kit: $(if ($defKit) { 'є' } else { 'немає' })" -ForegroundColor Green
 
-# 3f. Одноразове розпакування .msu (ті самі SSU/LCU потрібні для install.wim, WinRE і boot.wim)
+# 3f. Expand the .msu files once (the same SSU/LCU are needed for install.wim, WinRE and boot.wim)
 $pkgRoot = Join-Path $workRoot "pkgs"
 $pkgSets = @()
 $pi = 0
@@ -237,7 +253,7 @@ function Dismount-Safe([string]$Dir) {
 
 & dism.exe /Cleanup-Wim | Out-Null
 
-# 4. Setup Dynamic Update -> sources\ інсталятора
+# 4. Setup Dynamic Update -> setup sources\
 if ($setupDuCab) {
     Write-Host "    -> Setup Dynamic Update -> sources\ ($($setupDuCab.Name))..." -ForegroundColor Cyan
     & expand.exe -F:* $setupDuCab.FullName (Join-Path $isoDir "sources") | Out-Null
@@ -246,7 +262,7 @@ if ($setupDuCab) {
     Write-Host "    [INFO] Setup Dynamic Update відсутній — інсталятор лишається з ISO." -ForegroundColor Yellow
 }
 
-# 4a. boot.wim (усі індекси: 1 = WinPE, 2 = Windows Setup): SSU + LCU + драйвери, очищення, стиснення
+# 4a. boot.wim (every index: 1 = WinPE, 2 = Windows Setup): SSU + LCU + drivers, cleanup, compression
 if (Test-Path $bootWim) {
     $bootInfo = (& dism.exe /English /Get-WimInfo /WimFile:"$bootWim") -join "`n"
     $bootIdx = @([regex]::Matches($bootInfo, '(?m)^Index\s*:\s*(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
@@ -285,7 +301,7 @@ if (Test-Path $bootWim) {
     }
 }
 
-# 5. Основна обробка install.wim за одне монтування
+# 5. Main servicing of install.wim in a single mount
 Write-Host "    -> Монтування install.wim (індекс 1)..." -ForegroundColor Cyan
 $wimMounted = $false
 try {
@@ -293,13 +309,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати install.wim!" }
     $wimMounted = $true
 
-    # В образ інтегруються: .NET Framework 3.5 + оновлення (SSU/LCU, .NET 4.8.1, .NET CU, Safe OS DU, Defender) + драйвери.
-    # Terminal, WinGet, Office та програми ставляться після встановлення (post_install.ps1).
+    # Integrated into the image: .NET Framework 3.5 + updates (SSU/LCU, .NET 4.8.1, .NET CU, Safe OS DU, Defender) + drivers.
+    # Terminal, WinGet, Office and apps are installed after setup (post_install.ps1).
     $kernelPath = Join-Path $mountDir "Windows\System32\ntoskrnl.exe"
     $buildBefore = (Get-Item $kernelPath -ErrorAction SilentlyContinue).VersionInfo.FileVersionRaw
     $integrated = @()
 
-    # 5.0 .NET Framework 3.5 (обов'язково) — ДО оновлень, щоб .NET CU пропатчив і 3.5
+    # 5.0 .NET Framework 3.5 (mandatory), BEFORE the updates, so the .NET CU patches 3.5 too
     $sxsDir = Join-Path $isoDir "sources\sxs"
     if (-not (Get-ChildItem -Path $sxsDir -Filter "*netfx3*.cab" -ErrorAction SilentlyContinue)) {
         throw "У ISO немає sources\sxs\*netfx3*.cab — неможливо інтегрувати .NET Framework 3.5."
@@ -309,7 +325,7 @@ try {
     if ($LASTEXITCODE -notin @(0, 3010)) { throw "Помилка інтеграції .NET Framework 3.5 (код $LASTEXITCODE)" }
     $integrated += "NetFx3 (.NET Framework 3.5)"
 
-    # 5a. Оновлення: SSU -> LCU -> .NET 4.8.1 (KB5011048) -> .NET CU
+    # 5a. Updates: SSU -> LCU -> .NET 4.8.1 (KB5011048) -> .NET CU
     Write-Host "    -> Інтеграція оновлень безпеки та .NET Framework..." -ForegroundColor Cyan
     foreach ($set in $pkgSets) {
         Add-Packages $mountDir $set.Ssu "SSU"
@@ -322,7 +338,7 @@ try {
         Write-Host "    [OK] Збірка ядра: $buildBefore -> $buildAfter" -ForegroundColor Green
     }
 
-    # Контроль: що реально стоїть в образі
+    # Verify what is actually in the image
     $featInfo = (& dism.exe /English /Image:"$mountDir" /Get-FeatureInfo /FeatureName:NetFx3) -join "`n"
     $netfx3State = if ($featInfo -match '(?m)^State\s*:\s*(\w+)') { $matches[1] } else { "Unknown" }
     $pkgList = (& dism.exe /English /Image:"$mountDir" /Get-Packages /Format:Table) -join "`n"
@@ -374,13 +390,22 @@ try {
         Write-Host "    [INFO] WinRE не оновлюється (немає winre.wim або Safe OS DU)." -ForegroundColor Yellow
     }
 
-    # 5c. Інтеграція драйверів у install.wim
+    # 5c. Add drivers to install.wim
     if ($hasDrivers) {
         Write-Host "    -> Інтеграція драйверів ($detectedArch) у install.wim..." -ForegroundColor Cyan
         & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
     }
+    if ($hasNetDrivers) {
+        Write-Host "    -> Інтеграція мережевих драйверів ($detectedArch) у install.wim..." -ForegroundColor Cyan
+        foreach ($pkg in Get-ChildItem -LiteralPath $netDriversDir -Directory) {
+            # One package at a time: a failing driver does not stop the rest
+            & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$($pkg.FullName)" /Recurse | Out-Null
+            if ($LASTEXITCODE -eq 0) { $integrated += "Мережевий драйвер: $((Get-ChildItem $pkg.FullName -Recurse -Filter *.inf | Select-Object -First 1).Name)" }
+            else { Write-Host "       [УВАГА] Не вдалося додати $($pkg.Name) (код $LASTEXITCODE)" -ForegroundColor Yellow }
+        }
+    }
 
-    # 5d. Офлайн-твіки реєстру (лише параметри, без компонентів)
+    # 5d. Offline registry tweaks (settings only, no components)
     Write-Host "    -> Застосування офлайн-твіків реєстру..." -ForegroundColor Cyan
     $hiveSw = Join-Path $mountDir "Windows\System32\config\SOFTWARE"
     $hiveSys = Join-Path $mountDir "Windows\System32\config\SYSTEM"
@@ -398,11 +423,23 @@ try {
         & reg.exe unload HKLM\MYW10_SYS | Out-Null
     }
 
-    # 5e. Безпечне очищення WinSxS (без /ResetBase, щоб уникнути 0x80073712 у Windows Update)
-    Write-Host "    -> Очищення WinSxS (StartComponentCleanup)..." -ForegroundColor Cyan
-    & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup
+    # 5e. WinSxS cleanup. /ResetBase by default: removes superseded component versions after the LCU
+    # (the image is hundreds of MB smaller). Windows Update works as usual, but updates integrated into the image cannot be uninstalled.
+    if ($NoResetBase) {
+        Write-Host "    -> Очищення WinSxS (StartComponentCleanup, без /ResetBase)..." -ForegroundColor Cyan
+        & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup
+    } else {
+        Write-Host "    -> Очищення WinSxS (StartComponentCleanup /ResetBase)..." -ForegroundColor Cyan
+        & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "    [УВАГА] /ResetBase завершився з кодом $LASTEXITCODE — виконую звичайне очищення." -ForegroundColor Yellow
+            & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup
+        } else {
+            $integrated += "WinSxS: /ResetBase (замінені компоненти прибрано)"
+        }
+    }
 
-    # Збереження змін
+    # Commit the changes
     Write-Host "    -> Збереження install.wim..." -ForegroundColor Cyan
     & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Commit
     if ($LASTEXITCODE -ne 0) { throw "Помилка збереження install.wim" }
@@ -411,7 +448,7 @@ try {
     if ($wimMounted) { Dismount-Safe $mountDir }
 }
 
-# 5f. Microsoft Defender update kit (скрипт Microsoft сам монтує install.wim)
+# 5f. Microsoft Defender update kit (Microsoft's script mounts install.wim itself)
 if ($defKit) {
     Write-Host "    -> Оновлення Microsoft Defender в install.wim (офіційний update kit)..." -ForegroundColor Cyan
     $defMount = Join-Path $WorkDir "mount_def"
@@ -433,13 +470,22 @@ if ($defKit) {
 Write-Host "    [OK] Інтегровано в образ ($($integrated.Count)):" -ForegroundColor Green
 $integrated | ForEach-Object { Write-Host "         - $_" -ForegroundColor Gray }
 
-# 6. Стиснення install.wim -> install.esd
+# 6. Compress install.wim -> install.esd
 Write-Host "    -> Конвертація install.wim в install.esd (/compress:recovery)..." -ForegroundColor Cyan
 & dism.exe /Export-Image /SourceImageFile:"$wimFile" /SourceIndex:1 /DestinationImageFile:"$esdFile" /Compress:recovery
 if ($LASTEXITCODE -ne 0) { throw "Помилка конвертації install.wim -> install.esd" }
 Remove-Item -Path $wimFile -Force -ErrorAction SilentlyContinue
 
-# 7. Інтеграція post_install.ps1, ярлика Install_Apps.cmd та резервної теки драйверів
+# 6a. sources\sxs is no longer needed: .NET 3.5 is already enabled in the image (verified in step 5).
+# If it is ever turned off, post_install.ps1 enables it again from Windows Update.
+$sxsOnIso = Join-Path $isoDir "sources\sxs"
+if (-not $KeepSxs -and (Test-Path $sxsOnIso)) {
+    $sxsMB = [math]::Round(((Get-ChildItem -LiteralPath $sxsOnIso -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB)
+    Remove-Item -LiteralPath $sxsOnIso -Recurse -Force
+    Write-Host "    [OK] sources\sxs видалено з ISO (-$sxsMB МБ)." -ForegroundColor Green
+}
+
+# 7. Add post_install.ps1, the Install_Apps.cmd shortcut and a backup copy of the drivers
 $postInstallSrc = Join-Path $WorkDir "scripts\post_install.ps1"
 if (Test-Path $postInstallSrc) {
     Copy-Item -Path $postInstallSrc -Destination (Join-Path $isoDir "post_install.ps1") -Force
@@ -462,7 +508,7 @@ if ($hasDrivers) {
     Copy-Item -Path (Join-Path $driversArchDir "*") -Destination $isoDriversDir -Recurse -Force
 }
 
-# 8. Збирання фінального ISO
+# 8. Build the final ISO
 $stamp = (Get-Date).ToString("yyyy-MM")
 $outIso = Join-Path $outputDir "${outputIsoPrefix}_${detectedArch}_${stamp}.iso"
 $etfsboot = Join-Path $isoDir "boot\etfsboot.com"

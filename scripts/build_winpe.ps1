@@ -22,7 +22,7 @@ if (-not (Test-Path $IsoPath)) { throw "ISO файл не знайдено: $Iso
 if (-not (Test-Path $oscdimg)) { throw "Не знайдено oscdimg.exe: $oscdimg" }
 if (-not (Test-Path $outputDir)) { New-Item -ItemType Directory -Path $outputDir -Force | Out-Null }
 
-# 1. Перевірка/отримання 7z.exe + 7z.dll відповідної архітектури
+# 1. Check/get 7z.exe + 7z.dll for the architecture
 $sevenZipDir = Join-Path $toolsDir "7z\$TargetArch"
 $sevenZipExe = Join-Path $sevenZipDir "7z.exe"
 $sevenZipDll = Join-Path $sevenZipDir "7z.dll"
@@ -53,7 +53,7 @@ if (-not (Test-Path $sevenZipExe) -or -not (Test-Path $sevenZipDll)) {
     }
 }
 
-# 2. Підготовка робочих тек
+# 2. Prepare work folders
 foreach ($dir in @($workRoot, $mountDir)) {
     if (Test-Path $dir) {
         & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Discard 2>&1 | Out-Null
@@ -64,7 +64,7 @@ foreach ($dir in @($workRoot, $mountDir)) {
 New-Item -ItemType Directory -Path $isoDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $isoDir "sources") -Force | Out-Null
 
-# 3. Копіювання мінімально необхідних завантажувальних файлів з ISO
+# 3. Copy the minimum boot files from the ISO
 Write-Host "    -> Монтування джерела ISO та витягування бази WinPE..." -ForegroundColor Cyan
 $mountResult = Mount-DiskImage -ImagePath $IsoPath -PassThru
 $driveLetter = ($mountResult | Get-Volume).DriveLetter
@@ -87,7 +87,7 @@ try {
         }
     }
 
-    # Експортуємо ЛИШЕ індекс 1 (Microsoft Windows PE) для мінімального розміру
+    # Export ONLY index 1 (Microsoft Windows PE) for the smallest size
     $dstBootWim = Join-Path $isoDir "sources\boot.wim"
     Write-Host "    -> Експорт чистого WinPE (індекс 1) у boot.wim..." -ForegroundColor Cyan
     & dism.exe /Export-Image /SourceImageFile:"$srcBootWim" /SourceIndex:1 /DestinationImageFile:"$dstBootWim" /Compress:max
@@ -102,7 +102,7 @@ Get-ChildItem -Path $isoDir -Recurse -Force | ForEach-Object {
     }
 }
 
-# 4. Модифікація boot.wim: драйвери, 7-Zip та інтерактивний майстер winpe_menu.cmd
+# 4. Modify boot.wim: drivers, 7-Zip and the interactive winpe_menu.cmd wizard
 $dstBootWim = Join-Path $isoDir "sources\boot.wim"
 $driversArchDir = Join-Path $WorkDir "drivers\$TargetArch"
 $hasDrivers = (Test-Path $driversArchDir) -and (@(Get-ChildItem -Path $driversArchDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
@@ -427,7 +427,7 @@ goto MAIN_MENU
     }
 }
 
-# 5. Збирання компактного завантажувального WinPE ISO
+# 5. Build the compact bootable WinPE ISO
 $stamp = (Get-Date).ToString("yyyy-MM")
 $outIso = Join-Path $outputDir "WinPE_${TargetArch}_${stamp}.iso"
 $etfsboot = Join-Path $isoDir "boot\etfsboot.com"

@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    Динамічний завантажувач та оркестратор конструктора Windows 10 IoT LTSC 2021 (my-w10).
+    Bootstrapper and orchestrator of the Windows 10 IoT LTSC 2021 builder (my-w10).
 .DESCRIPTION
-    Може запускатися як локально (.\start.ps1), так і безпосередньо з GitHub:
+    Runs locally (.\start.ps1) or straight from GitHub:
     irm https://raw.githubusercontent.com/andysu/my-w10/main/start.ps1 | iex
 #>
 if (-not $GithubUser)   { $GithubUser = "andysu" }
@@ -15,7 +15,7 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-# 1. Перевірка прав Адміністратора
+# 1. Check administrator rights
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Host "[!] Потрібні права Адміністратора для DISM та монтування образів. Перезапуск..." -ForegroundColor Yellow
@@ -28,7 +28,7 @@ if (-not $isAdmin) {
     exit 0
 }
 
-# 2. Визначення робочої теки
+# 2. Determine the work folder
 if ([string]::IsNullOrWhiteSpace($WorkDir)) {
     $defaultDir = if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "scripts\post_install.ps1"))) {
         $PSScriptRoot
@@ -53,7 +53,7 @@ Write-Host "====================================================================
 Write-Host "Робоча тека: $WorkDir" -ForegroundColor Gray
 Write-Host ""
 
-# 3. Завантаження / оновлення компонентів з GitHub (якщо не вимкнено і налаштовано реальний repo)
+# 3. Download / update components from GitHub (unless disabled, and only for a configured repo)
 $localHasScripts = Test-Path (Join-Path $WorkDir "scripts\fetch_updates.ps1")
 if (-not $SkipRepoSync -and -not [string]::IsNullOrWhiteSpace($GithubUser)) {
     Write-Host "[1/5] Завантаження актуальних компонентів з GitHub ($GithubUser/$GithubRepo)..." -ForegroundColor Cyan
@@ -85,7 +85,7 @@ if (-not $SkipRepoSync -and -not [string]::IsNullOrWhiteSpace($GithubUser)) {
     Write-Host "[1/5] Використовуються локальні компоненти в $WorkDir" -ForegroundColor Gray
 }
 
-# 4. Підготовка стандартних робочих тек та читання конфігурації
+# 4. Prepare the standard work folders and read the configuration
 foreach ($sub in @("input_iso", "updates", "updates\x86", "updates\x64", "output", "tools", "work", "mount")) {
     $p = Join-Path $WorkDir $sub
     if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }
@@ -159,7 +159,7 @@ function Get-IsoArchitecture {
     return "x86"
 }
 
-# 5. Перевірка необхідних утиліт (oscdimg.exe)
+# 5. Check the required tools (oscdimg.exe)
 Write-Host ""
 Write-Host "[2/5] Перевірка утиліт збирання..." -ForegroundColor Cyan
 $fetchToolsScript = Join-Path $WorkDir "scripts\fetch_tools.ps1"
@@ -167,7 +167,7 @@ if (Test-Path $fetchToolsScript) {
     & $fetchToolsScript -WorkDir $WorkDir
 }
 
-# 6. Очікування оригінального ISO від користувача
+# 6. Wait for the original ISO from the user
 Write-Host ""
 Write-Host "[3/5] Пошук оригінального ISO Windows 10 LTSC..." -ForegroundColor Cyan
 $inputIsoDir = Join-Path $WorkDir "input_iso"
@@ -332,8 +332,8 @@ if ($buildMode -notin @("1", "2", "3")) { $buildMode = "1" }
 $winpeScript = Join-Path $WorkDir "scripts\build_winpe.ps1"
 
 if ($buildMode -in @("1", "3")) {
-    # 7. Запуск єдиного конвеєра збирання ISO.
-    #    Оновлення (LCU+SSU, .NET 4.8.1, .NET CU) конвеєр качає сам — лише ПІСЛЯ визначення архітектури з install.wim.
+    # 7. Run the ISO build pipeline.
+    #    The pipeline downloads the updates (LCU+SSU, .NET 4.8.1, .NET CU) itself, only AFTER reading the architecture from install.wim.
     Write-Host ""
     Write-Host "[4/5] Запуск конвеєра обробки ISO (оновлення завантажаться після перевірки архітектури install.wim)..." -ForegroundColor Cyan
     $pipelineScript = Join-Path $WorkDir "scripts\build_pipeline.ps1"

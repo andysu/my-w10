@@ -12,7 +12,6 @@ $ErrorActionPreference = "Stop"
 
 $workRoot   = Join-Path $WorkDir "work"
 $isoDir     = Join-Path $workRoot "ISO_Files"
-$sxsDir     = Join-Path $workRoot "sxs"
 $mountDir   = Join-Path $WorkDir "mount"
 $updatesRootDir = Join-Path $WorkDir "updates"
 $toolsDir       = Join-Path $WorkDir "tools"
@@ -41,7 +40,6 @@ foreach ($d in @($workRoot, $mountDir)) {
     New-Item -ItemType Directory -Path $d -Force | Out-Null
 }
 New-Item -ItemType Directory -Path $isoDir -Force | Out-Null
-New-Item -ItemType Directory -Path $sxsDir -Force | Out-Null
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 
 # 2. Розпакування вихідного ISO
@@ -55,11 +53,6 @@ try {
 
     & robocopy.exe "$($driveLetter):\" $isoDir /E /R:1 /W:1 /NFL /NDL /NP /MT:8 | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Помилка robocopy при копіюванні ISO (код $LASTEXITCODE)." }
-
-    $isoSxs = "$($driveLetter):\sources\sxs"
-    if (Test-Path $isoSxs) {
-        & robocopy.exe $isoSxs $sxsDir /E /R:1 /W:1 /NFL /NDL /NP | Out-Null
-    }
 } finally {
     if ($mountedIso) {
         Dismount-DiskImage -ImagePath $IsoPath -ErrorAction SilentlyContinue | Out-Null
@@ -85,7 +78,7 @@ if (-not (Test-Path $wimFile) -and (Test-Path $esdFile)) {
 if (-not (Test-Path $wimFile)) { throw "Не знайдено install.wim у розпакованому ISO." }
 
 # 3. Визначення архітектури образу
-$wimInfo = (& dism.exe /Get-WimInfo /WimFile:"$wimFile" /Index:1) -join "`n"
+$wimInfo = (& dism.exe /English /Get-WimInfo /WimFile:"$wimFile" /Index:1) -join "`n"
 $detectedArch = if ($TargetArch -in @("x86", "x64")) { $TargetArch } else { "x86" }
 if ($wimInfo -match 'Architecture\s*:\s*(\S+)') {
     $rawArch = $matches[1].Trim().ToLowerInvariant()
@@ -95,15 +88,41 @@ if ($wimInfo -match 'Architecture\s*:\s*(\S+)') {
 Write-Host "    [OK] Архітектура образу: $detectedArch" -ForegroundColor Green
 
 $updatesArchDir = Join-Path $updatesRootDir $detectedArch
-$msuFiles = @(Get-ChildItem -Path $updatesArchDir -Filter "*.msu" -ErrorAction SilentlyContinue)
-if ($msuFiles.Count -eq 0 -and (Test-Path $updatesRootDir)) {
-    $msuFiles = @(Get-ChildItem -Path $updatesRootDir -Filter "*.msu" -ErrorAction SilentlyContinue | Where-Object {
-        if ($detectedArch -eq "x64") {
-            $_.Name -match '(?i)(x64|amd64)'
-        } else {
-            $_.Name -notmatch '(?i)(x64|amd64|arm64)'
-        }
-    })
+
+function Get-ArchMsuFiles {
+    # Беремо лише .msu саме для архітектури образу (назва файлу каталогу: windows10.0-kbXXXXXXX-x64_... / -x86-ndp481_...)
+    $all = @(Get-ChildItem -Path $updatesArchDir -Filter "*.msu" -ErrorAction SilentlyContinue)
+    if (Test-Path $updatesRootDir) {
+        $all += @(Get-ChildItem -Path $updatesRootDir -Filter "*.msu" -ErrorAction SilentlyContinue)
+    }
+    $archRx = "(?i)-$detectedArch(?:[-_.])"
+    $picked = @($all | Where-Object { $_.Name -match $archRx } | Sort-Object Name -Unique)
+    $skipped = @($all | Where-Object { $_.Name -notmatch $archRx })
+    foreach ($s in $skipped) {
+        Write-Host "    [INFO] Пропущено $($s.Name): не відповідає архітектурі $detectedArch" -ForegroundColor DarkGray
+    }
+    return $picked
+}
+
+$msuFiles = @(Get-ArchMsuFiles)
+if ($msuFiles.Count -eq 0) {
+    Write-Host "    [УВАГА] У $updatesArchDir немає оновлень (.msu) для $detectedArch. Пробую завантажити..." -ForegroundColor Yellow
+    $fetchScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
+    $winVer = if ($cfg -and $cfg.windowsVersion) { [string]$cfg.windowsVersion } else { "21H2" }
+    if (Test-Path $fetchScript) {
+        & $fetchScript -TargetDir $updatesArchDir -Arch $detectedArch -WindowsVersion $winVer
+    }
+    $msuFiles = @(Get-ArchMsuFiles)
+}
+if ($msuFiles.Count -eq 0) {
+    Write-Host ""
+    Write-Host "    [!!!] ОНОВЛЕННЯ НЕ БУДУТЬ ІНТЕГРОВАНІ: не знайдено жодного .msu для $detectedArch." -ForegroundColor Red
+    Write-Host "          Після встановлення Windows Update завантажить їх сам (LCU, .NET 4.8.1, .NET CU)." -ForegroundColor Red
+    $ans = (Read-Host "    Продовжити збирання БЕЗ оновлень? [y/N]").Trim()
+    if ($ans -notmatch '^(y|yes|т|так)$') { throw "Збирання зупинено: немає оновлень для $detectedArch у $updatesArchDir." }
+} else {
+    Write-Host "    [OK] Оновлення для інтеграції ($detectedArch):" -ForegroundColor Green
+    $msuFiles | ForEach-Object { Write-Host "         - $($_.Name)" -ForegroundColor Gray }
 }
 
 $driversArchDir = Join-Path $WorkDir "drivers\$detectedArch"
@@ -143,14 +162,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати install.wim!" }
     $wimMounted = $true
 
-    # 5a. .NET Framework 3.5
-    if ((Get-ChildItem -Path $sxsDir -Filter "*.cab" -ErrorAction SilentlyContinue).Count -gt 0) {
-        Write-Host "    -> Інтеграція .NET Framework 3.5..." -ForegroundColor Cyan
-        & dism.exe /Image:"$mountDir" /Enable-Feature /FeatureName:NetFx3 /All /Source:"$sxsDir" /LimitAccess
-        if ($LASTEXITCODE -ne 0) { Write-Host "    [УВАГА] NetFx3 завершився з кодом $LASTEXITCODE" -ForegroundColor Yellow }
-    }
+    # В образ інтегруються ЛИШЕ оновлення та драйвери.
+    # .NET 3.5, Terminal, WinGet, Office та програми ставляться після встановлення (post_install.ps1).
+    $kernelPath = Join-Path $mountDir "Windows\System32\ntoskrnl.exe"
+    $buildBefore = (Get-Item $kernelPath -ErrorAction SilentlyContinue).VersionInfo.FileVersionRaw
+    $integrated = @()
 
-    # 5b. Упорядкована інтеграція оновлень: SSU -> Windows LCU -> .NET 4.8.1 (KB5011048) -> .NET Cumulative
+    # 5a. Упорядкована інтеграція оновлень: SSU -> Windows LCU -> .NET 4.8.1 (KB5011048) -> .NET Cumulative
     if ($msuFiles.Count -gt 0) {
         Write-Host "    -> Розпакування та інтеграція оновлень безпеки та .NET Framework..." -ForegroundColor Cyan
         $tempCabs = Join-Path $workRoot "_temp_cabs"
@@ -168,6 +186,9 @@ try {
                 New-Item -ItemType Directory -Path $pkgTemp -Force | Out-Null
                 Write-Host "       Розпакування $($msu.Name)..." -ForegroundColor Gray
                 & expand.exe -f:* $msu.FullName $pkgTemp | Out-Null
+                if (-not (Get-ChildItem -Path $pkgTemp -Filter "*.cab" -ErrorAction SilentlyContinue)) {
+                    throw "У $($msu.Name) не знайдено .cab-пакетів (пошкоджений або незвичний формат MSU)."
+                }
 
                 $ssuCabs = Get-ChildItem -Path $pkgTemp -Filter "SSU-*.cab" -ErrorAction SilentlyContinue
                 foreach ($ssu in $ssuCabs) {
@@ -180,6 +201,7 @@ try {
                     Write-Host "       Встановлення пакета: $($cab.Name)..." -ForegroundColor Yellow
                     & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($cab.FullName)"
                     if ($LASTEXITCODE -ne 0) { throw "Помилка встановлення ($($cab.Name))" }
+                    $integrated += $cab.Name
                 }
             }
         } finally {
@@ -187,13 +209,20 @@ try {
         }
     }
 
-    # 5c. Інтеграція драйверів у install.wim
+    $buildAfter = (Get-Item $kernelPath -ErrorAction SilentlyContinue).VersionInfo.FileVersionRaw
+    Write-Host "    [OK] Інтегровано пакетів: $($integrated.Count)" -ForegroundColor Green
+    $integrated | ForEach-Object { Write-Host "         - $_" -ForegroundColor Gray }
+    if ($buildBefore -and $buildAfter) {
+        Write-Host "    [OK] Збірка ядра: $buildBefore -> $buildAfter" -ForegroundColor Green
+    }
+
+    # 5b. Інтеграція драйверів у install.wim
     if ($hasDrivers) {
         Write-Host "    -> Інтеграція драйверів ($detectedArch) у install.wim..." -ForegroundColor Cyan
         & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
     }
 
-    # 5d. Офлайн-твіки реєстру
+    # 5c. Офлайн-твіки реєстру (лише параметри, без компонентів)
     Write-Host "    -> Застосування офлайн-твіків реєстру..." -ForegroundColor Cyan
     $hiveSw = Join-Path $mountDir "Windows\System32\config\SOFTWARE"
     $hiveSys = Join-Path $mountDir "Windows\System32\config\SYSTEM"
@@ -211,7 +240,7 @@ try {
         & reg.exe unload HKLM\MYW10_SYS | Out-Null
     }
 
-    # 5e. Безпечне очищення WinSxS (без /ResetBase, щоб уникнути 0x80073712 у Windows Update)
+    # 5d. Безпечне очищення WinSxS (без /ResetBase, щоб уникнути 0x80073712 у Windows Update)
     Write-Host "    -> Очищення WinSxS (StartComponentCleanup)..." -ForegroundColor Cyan
     & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup
 

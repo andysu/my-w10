@@ -1,8 +1,8 @@
-﻿﻿﻿# =========================================================================
+﻿# =========================================================================
 # Інтерактивний скрипт налаштування та оптимізації Windows 10 LTSC 2021
 # Підтримує x86 (32-bit) та x64 (64-bit)
 # Розгортання ДЛЯ ВСІХ КОРИСТУВАЧІВ (All Users / Provisioned Packages)
-# Заміна стандартного cmd на сучасний Windows Terminal
+# Компоненти (WinGet, Terminal, програми) ставляться після встановлення ОС, переважно через WinGet
 # Швидкісне завантаження через curl.exe та .NET WebClient
 # =========================================================================
 
@@ -105,15 +105,22 @@ function Test-Installed-WPD {
     )
 }
 
+function Get-WinGetExe {
+    # Лише справжній WinGet з пакета App Installer (alias у WindowsApps); стара portable-копія в Program Files не рахується
+    $alias = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe"
+    if (Test-Path $alias) { return $alias }
+    $cmd = Get-Command winget.exe -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*\Program Files\Microsoft\winget\*" } | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+
 function Test-Installed-WinGet {
-    if (Test-Path "C:\Program Files\Microsoft\winget\winget.exe") {
-        return $true
-    }
+    $exe = Get-WinGetExe
+    if (-not $exe) { return $false }
     try {
-        $v = & winget --version 2>$null
-        if ($LASTEXITCODE -eq 0 -and $v) { return $true }
-    } catch {}
-    return [bool](Get-AppxPackage -AllUsers -Name "*DesktopAppInstaller*" -ErrorAction SilentlyContinue)
+        $v = & $exe --version 2>$null
+        return ($LASTEXITCODE -eq 0 -and [bool]$v)
+    } catch { return $false }
 }
 
 function Test-HasWingetTraces {
@@ -160,17 +167,17 @@ Write-Host "Поточний стан компонентів (для всіх к
 Write-Host " - WinGet          : $(Get-StatusLabel $statusWinget)" -ForegroundColor $(if ($statusWinget) { "Green" } else { "DarkGray" })
 Write-Host " - 7-Zip           : $(Get-StatusLabel $status7z)" -ForegroundColor $(if ($status7z) { "Green" } else { "DarkGray" })
 Write-Host " - Mozilla Firefox : $(Get-StatusLabel $statusFirefox)" -ForegroundColor $(if ($statusFirefox) { "Green" } else { "DarkGray" })
-Write-Host " - Office (Mondo)  : $(Get-StatusLabel $statusOffice)" -ForegroundColor $(if ($statusOffice) { "Green" } else { "DarkGray" })
+Write-Host " - Office 2024     : $(Get-StatusLabel $statusOffice)" -ForegroundColor $(if ($statusOffice) { "Green" } else { "DarkGray" })
 Write-Host " - PDF Viewer      : $(Get-StatusLabel $statusPdf)" -ForegroundColor $(if ($statusPdf) { "Green" } else { "DarkGray" })
 Write-Host " - Windows Terminal: $(Get-StatusLabel $statusTerminal)" -ForegroundColor $(if ($statusTerminal) { "Green" } else { "DarkGray" })
 Write-Host " - WPD (Privacy)   : $(Get-StatusLabel $statusWpd)" -ForegroundColor $(if ($statusWpd) { "Green" } else { "DarkGray" })
 Write-Host "=========================================================================" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "Оберіть режим роботи:" -ForegroundColor White
-Write-Host " [1] Авто-налаштування (Оптимізація + Terminal замість CMD + програми; WinGet НЕ ставиться)" -ForegroundColor Yellow
+Write-Host " [1] Авто-налаштування (Оптимізація + WinGet + Terminal + програми через WinGet)" -ForegroundColor Yellow
 Write-Host " [2] Інтерактивний вибір (налаштувати кожен пункт вручну)" -ForegroundColor Gray
 Write-Host " [3] Тільки оптимізація для слабких ПК (без встановлення софту)" -ForegroundColor Gray
-Write-Host " [4] Тільки встановлення WinGet (portable, автономно)" -ForegroundColor Gray
+Write-Host " [4] Тільки встановлення WinGet (+ компоненти Store: VCLibs, UI.Xaml, WindowsAppRuntime)" -ForegroundColor Gray
 Write-Host " [5] Повністю видалити WinGet та всі його компоненти (Terminal не чіпає)" -ForegroundColor Gray
 Write-Host ""
 
@@ -202,7 +209,7 @@ $doTelemetry   = $true
 
 if ($modeChoice -eq "1") {
     $doOptimize  = $true
-    $doWinget    = $false   # Автоматом WinGet не встановлюємо
+    $doWinget    = (-not $statusWinget)   # WinGet — перший крок: через нього ставляться Terminal і програми
     $doTerminal  = (-not $statusTerminal)
     $doOffice    = (-not $statusOffice)
     $doPdf       = (-not $statusPdf)
@@ -226,17 +233,13 @@ if ($modeChoice -eq "1") {
     Write-Host "--- Інтерактивне налаштування кожного компонента ---" -ForegroundColor Cyan
     $doOptimize  = Ask-User "1. Застосувати оптимізації для слабких ПК (SysMain, RAM, Disk, VisualFX)?" $true
 
-    if ($statusWinget -or (Test-HasWingetTraces)) {
-        Write-Host "    [УВАГА] У системі вже виявлено WinGet або його сліди!" -ForegroundColor Yellow
-        Write-Host "            Краще його НЕ чіпати. Перевстановлювати варто ЛИШЕ після повного очищення (режим [5])." -ForegroundColor Yellow
-    }
-    $doWinget    = Ask-User "2. Встановити WinGet (portable для всіх користувачів)? $(Get-StatusLabel $statusWinget)" $false
+    $doWinget    = Ask-User "2. Встановити WinGet (потрібен для встановлення Terminal і програм)? $(Get-StatusLabel $statusWinget)" (-not $statusWinget)
 
     $defTerm = (-not $statusTerminal)
-    $doTerminal  = Ask-User "3. Встановити Windows Terminal і зробити його терміналом за замовчуванням замість CMD? $(Get-StatusLabel $statusTerminal)" $defTerm
+    $doTerminal  = Ask-User "3. Встановити Windows Terminal? $(Get-StatusLabel $statusTerminal)" $defTerm
 
     $defOffice = (-not $statusOffice)
-    $doOffice    = Ask-User "4. Встановити Microsoft Office Mondo Edition (MondoVolume, UA)? $(Get-StatusLabel $statusOffice)" $false
+    $doOffice    = Ask-User "4. Встановити Microsoft Office LTSC 2024 Professional Plus (UA)? $(Get-StatusLabel $statusOffice)" $false
 
     $defPdf = (-not $statusPdf)
     $doPdf       = Ask-User "5. Встановити PDF Viewer? $(Get-StatusLabel $statusPdf)" $defPdf
@@ -269,11 +272,23 @@ if ($doNetFx3) {
         if ($net35.State -eq "Enabled") {
             Write-Host "    [OK] .NET Framework 3.5 вже активовано в системі." -ForegroundColor Green
         } else {
-            Enable-WindowsOptionalFeature -Online -FeatureName "NetFx3" -All -NoRestart -ErrorAction SilentlyContinue | Out-Null
+            # Джерело: sources\sxs з інсталяційного ISO/флешки (якщо підключено), інакше — Windows Update
+            $sxs = Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.Root "sources\sxs" } |
+                Where-Object { Test-Path (Join-Path $_ "*netfx3*.cab") } | Select-Object -First 1
+            if ($sxs) {
+                Write-Host "    -> Активація .NET Framework 3.5 з $sxs..." -ForegroundColor Gray
+                Enable-WindowsOptionalFeature -Online -FeatureName "NetFx3" -All -NoRestart -Source $sxs -LimitAccess -ErrorAction Stop | Out-Null
+            } else {
+                Write-Host "    -> Активація .NET Framework 3.5 через Windows Update..." -ForegroundColor Gray
+                Enable-WindowsOptionalFeature -Online -FeatureName "NetFx3" -All -NoRestart -ErrorAction Stop | Out-Null
+            }
             Write-Host "    [OK] .NET Framework 3.5 успішно активовано." -ForegroundColor Green
         }
     } catch {
-        & dism.exe /online /enable-feature /featurename:NetFx3 /all /norestart | Out-Null
+        Write-Host "    [УВАГА] Enable-WindowsOptionalFeature: $($_.Exception.Message). Пробую DISM..." -ForegroundColor Yellow
+        & dism.exe /online /enable-feature /featurename:NetFx3 /all /norestart
+        if ($LASTEXITCODE -notin @(0, 3010)) { Write-Host "    [УВАГА] .NET 3.5 не активовано (код $LASTEXITCODE)." -ForegroundColor Yellow }
     }
 }
 
@@ -422,14 +437,70 @@ if ($doOptimize) {
     Set-ItemProperty -Path "HKCU:\Control Panel\Keyboard" -Name "KeyboardDelay" -Value "0" -Type String -Force -ErrorAction SilentlyContinue
 
     # 13. Оптимізація додаткових служб та вимкнення індексування пошуку (розвантаження HDD/CPU)
-    Write-Host "    -> Оптимізація фонових служб (WSearch, CscService, SharedAccess, MapsBroker, StorSvc)..." -ForegroundColor Gray
+    Write-Host "    -> Оптимізація фонових служб (CscService, SharedAccess, MapsBroker, StorSvc)..." -ForegroundColor Gray
     foreach ($svcManual in @("MapsBroker", "StorSvc")) {
         Set-Service -Name $svcManual -StartupType Manual -ErrorAction SilentlyContinue
     }
-    foreach ($svcDisable in @("CscService", "SharedAccess", "WSearch")) {
+    foreach ($svcDisable in @("CscService", "SharedAccess")) {
         Stop-Service -Name $svcDisable -Force -ErrorAction SilentlyContinue
         Set-Service -Name $svcDisable -StartupType Disabled -ErrorAction SilentlyContinue
     }
+
+    # 13a. Індексування пошуку (WSearch) — потрібне, щоб у Пуску програма знаходилась простим набором назви
+    Write-Host "    -> Увімкнення індексування пошуку (WSearch) для диска $env:SystemDrive..." -ForegroundColor Gray
+    Set-Service -Name "WSearch" -StartupType Automatic -ErrorAction SilentlyContinue
+    Start-Service -Name "WSearch" -ErrorAction SilentlyContinue
+    try {
+        # Дозволити індексування вмісту на системному диску (атрибут "Дозволити індексування файлів на цьому диску")
+        $sysVol = Get-CimInstance -ClassName Win32_Volume -Filter "DriveLetter='$env:SystemDrive'" -ErrorAction Stop
+        if ($sysVol -and -not $sysVol.IndexingEnabled) {
+            Set-CimInstance -InputObject $sysVol -Property @{ IndexingEnabled = $true } -ErrorAction Stop
+        }
+    } catch {
+        Write-Host "    [УВАГА] Не вдалося увімкнути індексування диска ${env:SystemDrive}: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    $wsearch = Get-Service -Name "WSearch" -ErrorAction SilentlyContinue
+    if ($wsearch -and $wsearch.Status -eq "Running") {
+        Write-Host "    [OK] Індексування працює (перше індексування Пуску займає кілька хвилин)." -ForegroundColor Green
+    } else {
+        Write-Host "    [УВАГА] Службу WSearch не запущено — пошук у Пуску буде повільним." -ForegroundColor Yellow
+    }
+
+    # 13b. Панель задач: прибрати поле/кнопку пошуку, "Подання завдань" та "Провести нараду" (Meet Now)
+    #      Пошук лишається доступним: натисніть Пуск (Win) і просто вводьте назву програми.
+    Write-Host "    -> Очищення панелі задач (пошук, подання завдань, Meet Now)..." -ForegroundColor Gray
+    function Set-TaskbarButtons([string]$HivePath) {
+        $searchKey = "$HivePath\Software\Microsoft\Windows\CurrentVersion\Search"
+        $advKey    = "$HivePath\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+        $polKey    = "$HivePath\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+        foreach ($k in @($searchKey, $advKey, $polKey)) {
+            if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
+        }
+        Set-ItemProperty -Path $searchKey -Name "SearchboxTaskbarMode" -Value 0 -Type DWord -Force | Out-Null
+        Set-ItemProperty -Path $advKey    -Name "ShowTaskViewButton"   -Value 0 -Type DWord -Force | Out-Null
+        Set-ItemProperty -Path $polKey    -Name "HideSCAMeetNow"       -Value 1 -Type DWord -Force | Out-Null
+    }
+    Set-TaskbarButtons "HKCU:"
+    Get-ChildItem "Registry::HKEY_USERS" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "S-1-5-21-*" -and $_.PSChildName -notlike "*_Classes" } | ForEach-Object {
+        Set-TaskbarButtons "Registry::HKEY_USERS\$($_.PSChildName)"
+    }
+    # Шаблон профілю для нових користувачів (C:\Users\Default\NTUSER.DAT)
+    $defHive = Join-Path $env:SystemDrive "Users\Default\NTUSER.DAT"
+    if (Test-Path $defHive) {
+        & reg.exe load "HKU\MYW10_DEFAULT" "$defHive" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            try { Set-TaskbarButtons "Registry::HKEY_USERS\MYW10_DEFAULT" } finally {
+                [gc]::Collect()
+                & reg.exe unload "HKU\MYW10_DEFAULT" 2>$null | Out-Null
+            }
+        }
+    }
+    # Meet Now — також машинна політика для всіх
+    $hklmPol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+    if (-not (Test-Path $hklmPol)) { New-Item -Path $hklmPol -Force | Out-Null }
+    Set-ItemProperty -Path $hklmPol -Name "HideSCAMeetNow" -Value 1 -Type DWord -Force | Out-Null
+    # Перезапуск Провідника, щоб панель задач оновилася одразу
+    Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
 
     # 14. Очищення кешу авторозпізнавання папок Провідника
     foreach ($bagPath in @(
@@ -622,152 +693,162 @@ function Find-OfflineAsset([string]$FileName) {
     return $null
 }
 
+function Get-GitHubLatestRelease([string]$Repo) {
+    try {
+        return Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing -Headers @{ "User-Agent" = "my-w10" } -ErrorAction Stop
+    } catch { return $null }
+}
+
+function Get-ReleaseAssetUrl($Release, [string]$NamePattern, [string]$Fallback) {
+    if ($Release -and $Release.assets) {
+        $asset = $Release.assets | Where-Object { $_.name -match $NamePattern } | Select-Object -First 1
+        if ($asset) { return $asset.browser_download_url }
+    }
+    return $Fallback
+}
+
+# Витягує з архіву залежностей .appx/.msix потрібної архітектури (папка x64/ або _x64_ у назві)
+function Expand-ArchDependencies {
+    param([string]$ZipPath, [string]$Arch, [string]$DestinationDir)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    New-Item -ItemType Directory -Force -Path $DestinationDir | Out-Null
+    $result = @()
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($e in $zip.Entries) {
+            if ($e.Name -notmatch '(?i)\.(appx|msix)$') { continue }
+            $inArchFolder = $e.FullName -match "(?i)(^|/)$Arch/"
+            $archInName   = $e.Name -match "(?i)_${Arch}_"
+            if (-not ($inArchFolder -or $archInName)) { continue }
+            $out = Join-Path $DestinationDir $e.Name
+            $inS = $e.Open(); $outS = [System.IO.File]::Create($out)
+            try { $inS.CopyTo($outS) } finally { $outS.Dispose(); $inS.Dispose() }
+            $result += Get-Item -LiteralPath $out
+        }
+    } finally { $zip.Dispose() }
+    return $result
+}
+
+# Встановлення MSIX/AppX без Microsoft Store: спершу фреймворки (VCLibs, UI.Xaml, WindowsAppRuntime),
+# потім provisioning для нових користувачів і реєстрація для поточного.
+function Install-AppxForAllUsers {
+    param(
+        [Parameter(Mandatory)][string]$PackagePath,
+        [System.IO.FileInfo[]]$DependencyFiles = @(),
+        [string]$LicensePath,
+        [string]$Label = "пакет"
+    )
+    $depPaths = @($DependencyFiles | Where-Object { $_ } | ForEach-Object { $_.FullName })
+    foreach ($d in $depPaths) {
+        try {
+            Add-AppxPackage -Path $d -ErrorAction Stop
+            Write-Host "      [OK] Залежність: $([System.IO.Path]::GetFileName($d))" -ForegroundColor DarkGray
+        } catch {
+            $msg = ($_.Exception.Message -split "`r?`n")[0]
+            Write-Host "      [INFO] $([System.IO.Path]::GetFileName($d)): $msg" -ForegroundColor DarkGray
+        }
+    }
+
+    $prov = @{ Online = $true; PackagePath = $PackagePath; ErrorAction = "Stop" }
+    if ($depPaths.Count -gt 0) { $prov.DependencyPackagePath = $depPaths }
+    if ($LicensePath -and (Test-Path -LiteralPath $LicensePath)) { $prov.LicensePath = $LicensePath } else { $prov.SkipLicense = $true }
+    try {
+        Add-AppxProvisionedPackage @prov | Out-Null
+    } catch {
+        Write-Host "      [УВАГА] Provisioning '$Label' для нових користувачів не вдався: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+
+    # Помилка тут означає, що пакет НЕ встановлено — не глушимо її
+    Add-AppxPackage -Path $PackagePath -ErrorAction Stop
+}
+
+function Invoke-WinGetInstall([string]$Id, [string[]]$Extra = @()) {
+    $wg = Get-WinGetExe
+    if (-not $wg) { return $false }
+    & $wg install --id $Id -e --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity @Extra | Out-Host
+    return ($LASTEXITCODE -eq 0)
+}
+
+# Стара схема "portable" (розпакований winget.exe без ідентичності пакета) не працює — прибираємо її сліди
+function Remove-LegacyPortableWinGet {
+    $legacyDir = "C:\Program Files\Microsoft\winget"
+    if (Test-Path $legacyDir) {
+        Write-Host "    -> Видалення старої portable-копії WinGet ($legacyDir)..." -ForegroundColor Gray
+        Remove-Item -LiteralPath $legacyDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $appPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\winget.exe"
+    if (Test-Path $appPath) { Remove-Item -Path $appPath -Recurse -Force -ErrorAction SilentlyContinue }
+    $sysPath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    if ($sysPath -like "*$legacyDir*") {
+        $clean = ($sysPath -split ';' | Where-Object { $_ -and ($_.TrimEnd('\') -ne $legacyDir) }) -join ';'
+        [Environment]::SetEnvironmentVariable("Path", $clean, "Machine")
+    }
+}
+
 if ($doCleanWinget) {
     Invoke-CleanWinGet
 }
 
 # -------------------------------------------------------------------------
-# 3. Встановлення WinGet ДЛЯ ВСІХ КОРИСТУВАЧІВ (Повністю автономний Portable)
+# 3. Встановлення WinGet разом із компонентами Store (VCLibs, UI.Xaml, WindowsAppRuntime)
 # -------------------------------------------------------------------------
 if ($doWinget) {
     Write-Host "[3] Перевірка та автономне встановлення WinGet ($sysArch)..." -ForegroundColor Cyan
 
     $proceedWinget = $true
-    if (Test-HasWingetTraces) {
-        Write-Host "    [УВАГА] У системі вже виявлено встановлений WinGet або його компоненти!" -ForegroundColor Red
-        Write-Host "            Краще НЕ чіпати його; повторне встановлення варто робити ЛИШЕ з повним очищенням." -ForegroundColor Yellow
-        Write-Host "            [1] Пропустити встановлення (не чіпати, рекомендовано)" -ForegroundColor Gray
-        Write-Host "            [2] Спочатку виконати ПОВНЕ очищення (включно з компонентами) і встановити начисто" -ForegroundColor Gray
-        Write-Host "            [3] Встановити поверх без очищення (на ваш ризик)" -ForegroundColor Gray
-        $wgChoice = Read-Host "    Оберіть дію [1, 2 або 3] (За замовчуванням: 1)"
-        if ([string]::IsNullOrWhiteSpace($wgChoice)) { $wgChoice = "1" }
-
-        if ($wgChoice.Trim() -eq "2") {
-            Invoke-CleanWinGet
-        } elseif ($wgChoice.Trim() -eq "3") {
-            Write-Host "    [INFO] Продовжуємо встановлення поверх за вибором користувача..." -ForegroundColor Yellow
-        } else {
-            $proceedWinget = $false
-            Write-Host "    [INFO] Встановлення WinGet пропущено для збереження поточного стану." -ForegroundColor Gray
-            Write-Host ""
-        }
+    if (Test-Installed-WinGet) {
+        Write-Host "    [OK] Робочий WinGet уже є ($(& (Get-WinGetExe) --version 2>$null)). Пропуск." -ForegroundColor Green
+        $proceedWinget = $false
     }
 
     if ($proceedWinget) {
         $tempWingetDir = "$env:TEMP\WinGet_Bootstrap"
         New-Item -ItemType Directory -Force -Path $tempWingetDir | Out-Null
-        $portableDir = "C:\Program Files\Microsoft\winget"
-        $portableExe = "$portableDir\winget.exe"
-
         try {
-            # 1. Опціональне встановлення системного VC++ Runtime (якщо відсутній і є інтернет)
-            $hasVcRedist = [bool](
-                (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\$sysArch" -ErrorAction SilentlyContinue) -or
-                (Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\$sysArch" -ErrorAction SilentlyContinue)
-            )
-            if (-not $hasVcRedist) {
-                try {
-                    Write-Host "    -> Спроба встановлення Microsoft Visual C++ 2015-2022 ($sysArch)..." -ForegroundColor Gray
-                    $vcUrl = if ($is64Bit) { "https://aka.ms/vs/17/release/vc_redist.x64.exe" } else { "https://aka.ms/vs/17/release/vc_redist.x86.exe" }
-                    $vcExe = "$tempWingetDir\vc_redist.exe"
-                    Download-FastFile -Url $vcUrl -OutFile $vcExe
-                    Start-Process $vcExe -ArgumentList "/install /passive /norestart" -Wait
-                    Remove-Item $vcExe -Force -ErrorAction SilentlyContinue
-                } catch {
-                    Write-Host "    [INFO] VC++ Redist пропущено (офлайн або недоступно); буде використано вбудовані VCLibs." -ForegroundColor DarkGray
-                }
-            }
+            Remove-LegacyPortableWinGet
 
-            # 2. Перевіряємо наявність локального офлайн-архіву з ISO/флешки або качаємо напряму з офіційного microsoft/winget-cli
-            $offlineZip = Find-OfflineAsset "winget_portable_${sysArch}.zip"
-            if ($offlineZip) {
-                Write-Host "    -> Знайдено офлайн-пакет: $offlineZip" -ForegroundColor Green
-                Write-Host "    -> Розпакування автономної збірки у $portableDir..." -ForegroundColor Gray
-                Expand-ZipSafe -SourceZip $offlineZip -DestinationDir $portableDir
+            $bundleFile = Join-Path $tempWingetDir "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"
+            $depsZip    = Join-Path $tempWingetDir "DesktopAppInstaller_Dependencies.zip"
+            $licFile    = Join-Path $tempWingetDir "winget_License1.xml"
+
+            # 1. Офлайн-пакети поруч зі скриптом / на флешці (sources\) або завантаження з github.com/microsoft/winget-cli
+            $offBundle = Find-OfflineAsset "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"
+            $offDeps   = Find-OfflineAsset "DesktopAppInstaller_Dependencies.zip"
+            if ($offBundle -and $offDeps) {
+                Write-Host "    -> Використовую офлайн-пакети WinGet: $offBundle" -ForegroundColor Green
+                Copy-Item -LiteralPath $offBundle -Destination $bundleFile -Force
+                Copy-Item -LiteralPath $offDeps -Destination $depsZip -Force
+                $offLic = Get-ChildItem -Path (Split-Path -Parent $offBundle) -Filter "*License1.xml" -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($offLic) { Copy-Item -LiteralPath $offLic.FullName -Destination $licFile -Force }
             } else {
-                Write-Host "    -> Локальний офлайн-архів не знайдено. Завантаження напряму з офіційного microsoft/winget-cli..." -ForegroundColor Gray
-                $depsUrl = "https://github.com/microsoft/winget-cli/releases/download/v1.29.380/DesktopAppInstaller_Dependencies.zip"
-                $bundleUrl = "https://github.com/microsoft/winget-cli/releases/download/v1.29.380/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"
-                try {
-                    $relJson = Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/winget-cli/releases/latest" -UseBasicParsing -ErrorAction Stop
-                    $dAsset = $relJson.assets | Where-Object { $_.name -eq "DesktopAppInstaller_Dependencies.zip" } | Select-Object -First 1
-                    $bAsset = $relJson.assets | Where-Object { $_.name -eq "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle" } | Select-Object -First 1
-                    if ($dAsset -and $bAsset) {
-                        $depsUrl = $dAsset.browser_download_url
-                        $bundleUrl = $bAsset.browser_download_url
-                    }
-                } catch {}
-
-                $depsZip = "$tempWingetDir\DesktopAppInstaller_Dependencies.zip"
-                $bundleFile = "$tempWingetDir\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"
-                Download-FastFile -Url $depsUrl -OutFile $depsZip
+                Write-Host "    -> Завантаження WinGet та його залежностей з github.com/microsoft/winget-cli..." -ForegroundColor Gray
+                $wgBase = "https://github.com/microsoft/winget-cli/releases/download/v1.30.320"
+                $rel = Get-GitHubLatestRelease "microsoft/winget-cli"
+                $bundleUrl = Get-ReleaseAssetUrl $rel '^Microsoft\.DesktopAppInstaller_8wekyb3d8bbwe\.msixbundle$' "$wgBase/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"
+                $depsUrl   = Get-ReleaseAssetUrl $rel '^DesktopAppInstaller_Dependencies\.zip$' "$wgBase/DesktopAppInstaller_Dependencies.zip"
+                $licUrl    = Get-ReleaseAssetUrl $rel '_License1\.xml$' "$wgBase/e53e159d00e04f729cc2180cffd1c02e_License1.xml"
                 Download-FastFile -Url $bundleUrl -OutFile $bundleFile
-
-                Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-                # Розпакування потрібного .msix із bundle
-                Write-Host "    -> Розпакування AppInstaller ($sysArch) у $portableDir..." -ForegroundColor Gray
-                $bz = [System.IO.Compression.ZipFile]::OpenRead($bundleFile)
-                try {
-                    $msixEntry = $bz.Entries | Where-Object { $_.Name -match $sysArch -and $_.Name -match '\.msix$' -and $_.Name -notmatch 'stub' } | Select-Object -First 1
-                    if (-not $msixEntry) { throw "Не знайдено $sysArch .msix всередині msixbundle" }
-                    $tmpMsix = "$tempWingetDir\AppInstaller_${sysArch}.msix"
-                    $inS = $msixEntry.Open(); $outS = [System.IO.File]::Create($tmpMsix)
-                    try { $inS.CopyTo($outS) } finally { $outS.Dispose(); $inS.Dispose() }
-                } finally { $bz.Dispose() }
-                Expand-ZipSafe -SourceZip $tmpMsix -DestinationDir $portableDir
-
-                # Розпакування всіх залежностей $sysArch/*.appx із Dependencies.zip
-                Write-Host "    -> Розпакування залежностей ($sysArch/*.appx)..." -ForegroundColor Gray
-                $dz = [System.IO.Compression.ZipFile]::OpenRead($depsZip)
-                try {
-                    $depEntries = $dz.Entries | Where-Object { $_.FullName -match "^$sysArch/.*\.appx$" }
-                    foreach ($de in $depEntries) {
-                        $tmpAppx = Join-Path $tempWingetDir $de.Name
-                        $inS = $de.Open(); $outS = [System.IO.File]::Create($tmpAppx)
-                        try { $inS.CopyTo($outS) } finally { $outS.Dispose(); $inS.Dispose() }
-                        Expand-ZipSafe -SourceZip $tmpAppx -DestinationDir $portableDir
-                    }
-                } finally { $dz.Dispose() }
+                Download-FastFile -Url $depsUrl -OutFile $depsZip
+                try { Download-FastFile -Url $licUrl -OutFile $licFile } catch {}
             }
 
-            # 3. Фіналізація прав, DLL-симлінка, PATH і App Paths для ВСІХ користувачів
-            if (Test-Path $portableExe) {
-                $globDll = Join-Path $portableDir "Windows.Globalization.dll"
-                $profDll = Join-Path $portableDir "Windows.System.UserProfile.dll"
-                if ((Test-Path $globDll) -and (-not (Test-Path $profDll))) {
-                    try {
-                        New-Item -ItemType SymbolicLink -Path $profDll -Target $globDll -Force -ErrorAction Stop | Out-Null
-                    } catch {
-                        Copy-Item -LiteralPath $globDll -Destination $profDll -Force -ErrorAction SilentlyContinue
-                    }
-                }
+            # 2. Компоненти, які на звичайній Windows приходять через Microsoft Store: VCLibs, UI.Xaml, WindowsAppRuntime
+            $depFiles = @(Expand-ArchDependencies -ZipPath $depsZip -Arch $sysArch -DestinationDir (Join-Path $tempWingetDir "deps"))
+            if ($depFiles.Count -eq 0) { throw "У DesktopAppInstaller_Dependencies.zip немає пакетів для $sysArch" }
+            Write-Host "    -> Встановлення компонентів Store ($sysArch) та App Installer..." -ForegroundColor Gray
+            Install-AppxForAllUsers -PackagePath $bundleFile -DependencyFiles $depFiles -LicensePath $licFile -Label "WinGet (App Installer)"
 
-                Write-Host "    -> Налаштування прав доступу та системного PATH для ВСІХ користувачів..." -ForegroundColor Gray
-                & icacls.exe "$portableDir" /grant "Administrators:(OI)(CI)F" /grant "Users:(OI)(CI)RX" /t /c /q | Out-Null
-
-                $sysPath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-                if ($sysPath -notlike "*$portableDir*") {
-                    [Environment]::SetEnvironmentVariable("Path", "$portableDir;$sysPath", "Machine")
-                }
-
-                $appPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\winget.exe"
-                if (-not (Test-Path $appPath)) { New-Item -Path $appPath -Force | Out-Null }
-                Set-ItemProperty -Path $appPath -Name "(Default)" -Value $portableExe -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path $appPath -Name "Path" -Value $portableDir -ErrorAction SilentlyContinue
-
-                Get-ChildItem -Path "C:\Users\*\AppData\Local\Microsoft\WindowsApps\winget.exe" -ErrorAction SilentlyContinue | ForEach-Object {
-                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
-                }
-
-                Refresh-SystemPath
-                $wgVer = & $portableExe --version 2>$null
-                Write-Host "    [OK] WinGet ($wgVer) успішно встановлено для ВСІХ користувачів у $portableDir!" -ForegroundColor Green
+            # 3. Перевірка
+            Refresh-SystemPath
+            if (Test-Installed-WinGet) {
+                $wg = Get-WinGetExe
+                & $wg source update 2>$null | Out-Null
+                Write-Host "    [OK] WinGet $(& $wg --version 2>$null) встановлено (поточний користувач + нові користувачі)." -ForegroundColor Green
             } else {
-                Write-Host "    [УВАГА] Файл $portableExe не знайдено після розпакування." -ForegroundColor Yellow
+                Write-Host "    [УВАГА] Пакет встановлено, але winget.exe ще не відповідає. Вийдіть і зайдіть у систему, потім перевірте 'winget --version'." -ForegroundColor Yellow
             }
         } catch {
-            Write-Host "    [УВАГА] Помилка налаштування WinGet: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "    [ПОМИЛКА] Не вдалося встановити WinGet: $($_.Exception.Message)" -ForegroundColor Red
         } finally {
             Remove-Item -Recurse -Force -Path $tempWingetDir -ErrorAction SilentlyContinue
         }
@@ -779,75 +860,70 @@ Refresh-SystemPath
 $hasWinget = Test-Installed-WinGet
 
 # -------------------------------------------------------------------------
-# 4. Встановлення Windows Terminal та ЗАМІНА СТАНДАРТНОГО CMD
+# 4. Встановлення Windows Terminal (через WinGet, резерв — PreinstallKit)
 # -------------------------------------------------------------------------
 if ($doTerminal) {
-    Write-Host "[4] Встановлення Windows Terminal та призначення за замовчуванням..." -ForegroundColor Cyan
-    $installedTerm = $false
+    Write-Host "[4] Встановлення Windows Terminal..." -ForegroundColor Cyan
     $termDir = "$env:TEMP\Terminal_Bootstrap"
     New-Item -ItemType Directory -Force -Path $termDir | Out-Null
 
     try {
-        Write-Host "    -> Швидке завантаження Windows Terminal MSIXBundle..." -ForegroundColor Gray
-        $termPkg = "$termDir\WindowsTerminal.msixbundle"
-        Download-FastFile -Url "https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.WindowsTerminal_1.25.3131.0_8wekyb3d8bbwe.msixbundle" -OutFile $termPkg
+        $installedVia = $null
 
-        # 1. Системна інтеграція для ВСІХ користувачів
-        Write-Host "    -> Реєстрація Windows Terminal для всіх користувачів системи..." -ForegroundColor Gray
-        Add-AppxProvisionedPackage -Online -PackagePath $termPkg -SkipLicense -ErrorAction SilentlyContinue | Out-Null
-
-        # 2. Реєстрація для поточних акаунтів
-        Get-AppxPackage -AllUsers *WindowsTerminal* | ForEach-Object {
-            Add-AppxPackage -DisableDevelopmentMode -Register "$($_.InstallLocation)\AppXManifest.xml" -ErrorAction SilentlyContinue
-        }
-        Add-AppxPackage -Path $termPkg -ErrorAction SilentlyContinue
-
-        $installedTerm = $true
-        Write-Host "    [OK] Windows Terminal успішно встановлено!" -ForegroundColor Green
-
-        # -----------------------------------------------------------------
-        # ЗАМІНА CMD НА WINDOWS TERMINAL ДЛЯ ВСІХ КОРИСТУВАЧІВ
-        # -----------------------------------------------------------------
-        Write-Host "    -> Призначення Windows Terminal консоллю за замовчуванням (замість CMD)..." -ForegroundColor Yellow
-
-        function Set-DefaultTerminalDelegation([string]$HivePath) {
-            $regTarget = "$HivePath\Console\%%Startup"
-            if (-not (Test-Path $regTarget)) { New-Item -Path $regTarget -Force | Out-Null }
-            # Офіційні GUID делегування хоста консолі на Windows Terminal:
-            Set-ItemProperty -Path $regTarget -Name "DelegationConsole" -Value "{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}" -Force | Out-Null
-            Set-ItemProperty -Path $regTarget -Name "DelegationTerminal" -Value "{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}" -Force | Out-Null
+        # 1. Основний шлях — WinGet (сам доставляє залежності UI.Xaml / VCLibs)
+        if (Test-Installed-WinGet) {
+            Write-Host "    -> winget install Microsoft.WindowsTerminal..." -ForegroundColor Gray
+            [void](Invoke-WinGetInstall -Id "Microsoft.WindowsTerminal")
+            if (Get-AppxPackage -Name "Microsoft.WindowsTerminal" -ErrorAction SilentlyContinue) { $installedVia = "WinGet" }
         }
 
-        # Встановлюємо для поточного користувача
-        Set-DefaultTerminalDelegation "HKCU:"
+        # 2. Резерв — офіційний Windows10_PreinstallKit: msixbundle + VCLibs + UI.Xaml + ліцензія (без Microsoft Store)
+        if (-not $installedVia) {
+            Write-Host "    -> Завантаження Windows Terminal PreinstallKit (із залежностями Store)..." -ForegroundColor Gray
+            $rel = Get-GitHubLatestRelease "microsoft/terminal"
+            $kitUrl = Get-ReleaseAssetUrl $rel '_Windows10_PreinstallKit\.zip$' "https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.WindowsTerminal_1.25.3131.0_8wekyb3d8bbwe.msixbundle_Windows10_PreinstallKit.zip"
+            $kitZip = Join-Path $termDir "PreinstallKit.zip"
+            $kitDir = Join-Path $termDir "kit"
+            Download-FastFile -Url $kitUrl -OutFile $kitZip
+            Expand-ZipSafe -SourceZip $kitZip -DestinationDir $kitDir
 
-        # Встановлюємо для шаблону нових користувачів
-        Set-DefaultTerminalDelegation "Registry::HKEY_USERS\.DEFAULT"
-
-        # Встановлюємо для всіх зареєстрованих профілів користувачів
-        Get-ChildItem "Registry::HKEY_USERS" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "S-1-5-21-*" -and $_.PSChildName -notlike "*_Classes" } | ForEach-Object {
-            Set-DefaultTerminalDelegation "Registry::HKEY_USERS\$($_.PSChildName)"
+            $bundle = Get-ChildItem -Path $kitDir -Filter "*.msixbundle" -Recurse | Select-Object -First 1
+            if (-not $bundle) { throw "У PreinstallKit не знайдено .msixbundle" }
+            $lic  = Get-ChildItem -Path $kitDir -Filter "*License*.xml" -Recurse | Select-Object -First 1
+            $deps = @(Get-ChildItem -Path $kitDir -Recurse -Include *.appx, *.msix | Where-Object {
+                $_.Name -match "(?i)_${sysArch}_" -or $_.DirectoryName -match "(?i)\\$sysArch$"
+            })
+            $licPath = if ($lic) { $lic.FullName } else { $null }
+            Install-AppxForAllUsers -PackagePath $bundle.FullName -DependencyFiles $deps -LicensePath $licPath -Label "Windows Terminal"
+            if (Get-AppxPackage -Name "Microsoft.WindowsTerminal" -ErrorAction SilentlyContinue) { $installedVia = "PreinstallKit" }
         }
 
-        # Додавання пункту контекстного меню "Відкрити у Windows Terminal" для всіх користувачів
-        $wtApp = Get-ChildItem "$env:ProgramFiles\WindowsApps" -Filter "wt.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-        $wtPath = if ($wtApp) { $wtApp.FullName } else { "$env:LOCALAPPDATA\Microsoft\WindowsApps\wt.exe" }
+        if (-not $installedVia) { throw "пакет Microsoft.WindowsTerminal не зареєстровано" }
+        Write-Host "    [OK] Windows Terminal встановлено ($installedVia)." -ForegroundColor Green
 
-        $contextKeys = @(
-            "HKLM:\SOFTWARE\Classes\Directory\shell\wt",
-            "HKLM:\SOFTWARE\Classes\Directory\Background\shell\wt"
-        )
-        foreach ($ck in $contextKeys) {
+        # Пункт контекстного меню "Відкрити у Windows Terminal" (через alias wt.exe — не ламається після оновлень Terminal)
+        foreach ($ck in @("HKLM:\SOFTWARE\Classes\Directory\shell\wt", "HKLM:\SOFTWARE\Classes\Directory\Background\shell\wt")) {
             New-Item -Path $ck -Force | Out-Null
             Set-ItemProperty -Path $ck -Name "(Default)" -Value "Відкрити у Windows Terminal" -Force
-            Set-ItemProperty -Path $ck -Name "Icon" -Value $wtPath -Force
             New-Item -Path "$ck\command" -Force | Out-Null
-            Set-ItemProperty -Path "$ck\command" -Name "(Default)" -Value "`"$wtPath`" -d `"%V`"" -Force
+            Set-ItemProperty -Path "$ck\command" -Name "(Default)" -Value "wt.exe -d `"%V`"" -Force
         }
 
-        Write-Host "    [OK] Windows Terminal встановлено як термінал за замовчуванням для ВСІХ користувачів!" -ForegroundColor Green
+        # Делегування консолі (Terminal замість conhost) існує лише з Windows 11 22H2 — у Windows 10 ключі ігноруються
+        $osBuild = [int](Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion").CurrentBuildNumber
+        if ($osBuild -ge 22621) {
+            foreach ($hive in @("HKCU:", "Registry::HKEY_USERS\.DEFAULT")) {
+                $regTarget = "$hive\Console\%%Startup"
+                if (-not (Test-Path $regTarget)) { New-Item -Path $regTarget -Force | Out-Null }
+                Set-ItemProperty -Path $regTarget -Name "DelegationConsole" -Value "{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}" -Force | Out-Null
+                Set-ItemProperty -Path $regTarget -Name "DelegationTerminal" -Value "{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}" -Force | Out-Null
+            }
+            Write-Host "    [OK] Windows Terminal призначено консоллю за замовчуванням." -ForegroundColor Green
+        } else {
+            Write-Host "    [INFO] Windows 10 не вміє замінювати консоль за замовчуванням: Terminal запускається з меню Пуск, Win+R -> wt або з контекстного меню папки." -ForegroundColor DarkGray
+        }
     } catch {
-        Write-Host "    [УВАГА] Помилка налаштування Windows Terminal: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "    [ПОМИЛКА] Windows Terminal не встановлено: $($_.Exception.Message)" -ForegroundColor Red
     } finally {
         Remove-Item -Recurse -Force -Path $termDir -ErrorAction SilentlyContinue
     }
@@ -855,14 +931,15 @@ if ($doTerminal) {
 }
 
 # -------------------------------------------------------------------------
-# 5. Встановлення Microsoft Office Mondo Edition (MondoVolume, UA)
+# 5. Встановлення Microsoft Office LTSC 2024 Professional Plus (UA) через Office Deployment Tool
+#    (MondoVolume більше не приймається ODT: "Invalid product MondoVolume specified")
 # -------------------------------------------------------------------------
 if ($doOffice) {
-    Write-Host "[5] Встановлення Microsoft Office Mondo Edition (MondoVolume, UA, $sysArch)..." -ForegroundColor Cyan
+    Write-Host "[5] Встановлення Microsoft Office LTSC 2024 Professional Plus (uk-ua, $sysArch)..." -ForegroundColor Cyan
     if (Test-Installed-Office) {
         Write-Host "    [OK] Microsoft Office вже встановлено в системі. Пропуск." -ForegroundColor Green
     } else {
-        $officeDir = "$env:TEMP\Office_Mondo_ODT"
+        $officeDir = "$env:TEMP\Office_ODT"
         New-Item -ItemType Directory -Force -Path $officeDir | Out-Null
         try {
             $odtSetup = Join-Path $officeDir "setup.exe"
@@ -875,27 +952,30 @@ if ($doOffice) {
 
             $xmlContent = @"
 <Configuration>
-  <Add OfficeClientEdition="$officeEdition" Channel="Current">
-    <Product ID="MondoVolume">
+  <Add OfficeClientEdition="$officeEdition" Channel="PerpetualVL2024">
+    <Product ID="ProPlus2024Volume">
       <Language ID="uk-ua" />
+      <ExcludeApp ID="Lync" />
+      <ExcludeApp ID="OneDrive" />
     </Product>
   </Add>
+  <Updates Enabled="TRUE" Channel="PerpetualVL2024" />
+  <RemoveMSI />
   <Display Level="Full" AcceptEULA="TRUE" />
   <Property Name="AUTOACTIVATE" Value="0" />
 </Configuration>
 "@
             [System.IO.File]::WriteAllText($odtXml, $xmlContent, (New-Object System.Text.UTF8Encoding($false)))
 
-            Write-Host "    -> Запуск встановлення Office Mondo Edition ($officeEdition-bit, uk-ua)..." -ForegroundColor Gray
-            Write-Host "       (Microsoft завантажує та встановлює компоненти Office Mondo у фоні)..." -ForegroundColor Yellow
+            Write-Host "    -> Запуск встановлення Office LTSC 2024 ($officeEdition-bit, uk-ua)..." -ForegroundColor Gray
             $p = Start-Process -FilePath $odtSetup -ArgumentList "/configure `"$odtXml`"" -WorkingDirectory $officeDir -Wait -PassThru
-            if ($p.ExitCode -eq 0) {
-                Write-Host "    [OK] Microsoft Office Mondo Edition ($sysArch) успішно встановлено!" -ForegroundColor Green
+            if ($p.ExitCode -eq 0 -and (Test-Installed-Office)) {
+                Write-Host "    [OK] Microsoft Office LTSC 2024 ($sysArch) встановлено. Активація — через ваш KMS/MAK." -ForegroundColor Green
             } else {
-                Write-Host "    [УВАГА] Інсталятор Office Mondo завершився з кодом $($p.ExitCode)." -ForegroundColor Yellow
+                Write-Host "    [УВАГА] Інсталятор Office завершився з кодом $($p.ExitCode)." -ForegroundColor Yellow
             }
         } catch {
-            Write-Host "    [УВАГА] Помилка встановлення Office Mondo Edition: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "    [УВАГА] Помилка встановлення Office: $($_.Exception.Message)" -ForegroundColor Yellow
         } finally {
             Remove-Item -Recurse -Force -Path $officeDir -ErrorAction SilentlyContinue
         }

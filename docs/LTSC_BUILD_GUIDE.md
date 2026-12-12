@@ -29,8 +29,7 @@
    - Монтує та розпаковує ISO у `work\ISO_Files\`, прибирає `Read-Only`, за потреби конвертує вихідний `install.esd` у `install.wim` і визначає архітектуру (`x86`/`x64`).
    - Інтегрує драйвери `drivers\<arch>\` (за наявності `.inf`) у `boot.wim` (індекси `1` WinPE та `2` Setup).
    - Монтує `install.wim` (індекс `1`) у `mount\` і за **один прохід**:
-     - вмикає `.NET Framework 3.5` із `sources\sxs`;
-     - розпаковує `.msu` і двоетапно інтегрує спочатку `SSU-*.cab`, потім `LCU` та `.NET` (`*.cab`);
+     - бере лише `.msu` потрібної архітектури (якщо їх немає — дозавантажує, а без оновлень збирає тільки після явного підтвердження), розпаковує їх і двоетапно інтегрує спочатку `SSU-*.cab`, потім `LCU` та `.NET` (`*.cab`), після чого показує список інтегрованих пакетів і збірку ядра «до → після»;
      - додає драйвери `drivers\<arch>\`;
      - застосовує офлайн-твіки реєстру (`AllowTelemetry=0`, `DODownloadMode=0`, `DisableWindowsConsumerFeatures=1`, `DiagTrack\Start=4`, `StartupDelayInMSec=0`);
      - очищує `WinSxS` (`DISM /StartComponentCleanup`, без `/ResetBase` для стабільної роботи подальшого Windows Update).
@@ -39,6 +38,7 @@
    - Збирає завантажувальний ISO (`BIOS + UEFI`) у `output\Win10_IoT_LTSC_2021_<arch>_<YYYY-MM>.iso` за допомогою `tools\oscdimg.exe`, обчислює `SHA256` і прибирає тимчасові `work\` та `mount\`.
 6. **Післявстановлювальне налаштування на цільовому ПК (`C:\post_install.ps1`):**
    - Після першого запуску Windows відкрийте ярлик `Install_Apps.cmd` на Робочому столі й оберіть потрібні оптимізації та програми.
+   - **Принцип:** в образ інтегруються лише оновлення й драйвери; усі компоненти (`.NET 3.5`, WinGet, Windows Terminal, Office, програми) ставляться на вже встановлену систему, переважно через WinGet.
 
 ---
 
@@ -51,6 +51,7 @@
 | `scripts/fetch_tools.ps1` | Перевірка `tools\oscdimg.exe` та дозавантаження з GitHub за потреби |
 | `scripts/fetch_updates.ps1` | Пошук і завантаження актуальних `.msu` оновлень безпеки з Microsoft Update Catalog |
 | `scripts/build_pipeline.ps1` | Повний цикл розпакування ISO, DISM, драйверів, офлайн-твіків, ESD та `oscdimg.exe` |
+| `scripts/build_winpe.ps1` | Збирання компактного `WinPE_<arch>_<YYYY-MM>.iso` з `7-Zip`, драйверами та майстром `winpe_menu.cmd` |
 | `scripts/post_install.ps1` | Інтерактивне налаштування системи, оптимізації слабких ПК, приватність і встановлення софту |
 | `drivers/x86/Intel_RST_14.8.18.1066_32bit_AHCI/` | Модифікований підписаний драйвер Intel RST `x86` (`iaAHCIC.inf`, `iaStorA.sys`, `iaStorF.sys`, сертифікат `Win-RAID CA.cer`) |
 | `drivers/x64/Intel_RST_14.8.16.1063_64bit_AHCI/` | Офіційний WHQL-драйвер Intel RST `x64` із Microsoft Update Catalog (`iaahcic.inf`, `iaStorA.sys`, `iaStorF.sys`, `iaAHCIC.cat`) |
@@ -62,8 +63,9 @@
 
 ### Оптимізації системи (`post_install.ps1` — розділ `[2]`)
 * **Пам'ять і CPU:** вимикає `SysMain` (Superfetch), стиснення пам'яті `MemoryCompression`, налаштовує `SvcHostSplitThresholdInKB` під фактичний обсяг ОЗП (`Win32_PhysicalMemory`) для зменшення кількості процесів `svchost.exe`.
-* **Диск і сховище:** вимикає запис `NTFS LastAccess`, гібернацію (`powercfg /h off`, видалення `hiberfil.sys`), зарезервоване сховище (`ReservedStorage=Disabled` через `DISM`, звільняє 7–10 ГБ), індексування пошуку `WSearch` (розвантажує повільні HDD), очищує кеш папок Провідника (`Bags`, `BagMRU`).
+* **Диск і сховище:** вимикає запис `NTFS LastAccess`, гібернацію (`powercfg /h off`, видалення `hiberfil.sys`), зарезервоване сховище (`ReservedStorage=Disabled` через `DISM`, звільняє 7–10 ГБ), очищує кеш папок Провідника (`Bags`, `BagMRU`).
 * **Інтерфейс та служби:** вимикає прозорість, анімацію вікон (`MinAnimate="0"`), `GameDVR`, прибирає затримки перетягування вікон і меню (`DragFullWindows="0"`, `MenuShowDelay="200"`, `UserPreferencesMask`, `KeyboardDelay="0"`), переводить `MapsBroker`/`StorSvc` у `Manual` і вимикає `CscService`/`SharedAccess`.
+* **Пошук і панель задач:** служба індексування `WSearch` працює (`Automatic`), індексування диска `C:` дозволено, тож програму в Пуску можна знайти простим набором назви. З панелі задач прибрано поле пошуку (`SearchboxTaskbarMode=0`), кнопку «Подання завдань» (`ShowTaskViewButton=0`) і «Провести нараду» (`HideSCAMeetNow=1`). Діє для поточного, усіх наявних і нових користувачів (`C:\Users\Default\NTUSER.DAT`).
 * **Робоче середовище та браузер:** додає значки «Цей ПК» та «Мої файли» на Робочий стіл для всіх користувачів, вмикає Windows Update + Microsoft Update (`IsContinuousInnovationOptedIn=1`) і налаштовує **Firefox** на легкий кодек **H.264** на YouTube (вимикає важкі AV1/VP9 через `policies.json`).
 
 ### Телеметрія та приватність (`post_install.ps1` — розділ `[10]`)
@@ -75,11 +77,41 @@
 
 | Програма / Компонент | Для чого встановлюється |
 | :--- | :--- |
-| **`.NET Framework 3.5`** | Забезпечує сумісність із класичними та старими Windows-програмами, банківськими/бухгалтерськими клієнтами та утилітами. |
-| **WinGet (portable)** | Офіційний пакетний менеджер Microsoft для швидкого встановлення та оновлення ПЗ з консолі (у LTSC немає Microsoft Store, тому розгортається портативно для всіх користувачів). |
-| **Windows Terminal** | Сучасний швидкий термінал із вкладками та коректним UTF-8; призначається терміналом за замовчуванням замість застарілого вікна `cmd.exe`. |
-| **Microsoft Office (Mondo Edition, UA)** | Повний корпоративний пакет Office (`MondoVolume` через ODT для `x86`/`x64` українською мовою) — встановлюється за вибором користувача або в авто-режимі |
+| **`.NET Framework 3.5`** | Вмикається після встановлення (з `sources\sxs` підключеного ISO або через Windows Update). Забезпечує сумісність із класичними та старими Windows-програмами, банківськими/бухгалтерськими клієнтами та утилітами. |
+| **WinGet** | Офіційний пакетний менеджер Microsoft; ставиться першим кроком в авто-режимі. У LTSC немає Microsoft Store, тому разом з `App Installer` встановлюються його «Store-залежності» з `DesktopAppInstaller_Dependencies.zip` (`VCLibs`, `UI.Xaml`, `WindowsAppRuntime`): provisioning для нових користувачів + реєстрація для поточного. |
+| **Windows Terminal** | Сучасний термінал із вкладками та коректним UTF-8. Ставиться через `winget install Microsoft.WindowsTerminal`, резерв — офіційний `Windows10_PreinstallKit` (із `VCLibs` та `UI.Xaml`). Додає пункт «Відкрити у Windows Terminal»; заміна консолі за замовчуванням є лише з Windows 11 22H2, у Windows 10 її немає. |
+| **Microsoft Office LTSC 2024 Professional Plus (UA)** | `ProPlus2024Volume` через ODT (канал `PerpetualVL2024`, `x86`/`x64`, українською). `MondoVolume` прибрано: актуальний ODT відхиляє його з помилкою «Invalid product MondoVolume specified». Активація — через ваш KMS/MAK. |
 | **PDF Viewer** | Перегляд і друк PDF-документів (SumatraPDF для максимальної легкості на слабких ПК або Adobe Reader за вибором). |
 | **7-Zip** | Швидкий, легкий безкоштовний архіватор (`7z`, `zip`, `rar`, `iso` тощо) з мінімальним навантаженням на CPU та RAM. |
 | **Mozilla Firefox (MSI)** | Надійний браузер з автоматичним налаштуванням `policies.json` під **H.264** на YouTube (вимикає важкі AV1/VP9, прибираючи гальмування відео на старих процесорах). |
 | **WPD (Windows Privacy Dashboard)** | Портативна утиліта для візуального аудиту приватності Windows: дає змогу перевірити й додатково заблокувати телеметрію, керувати правилами брандмауера для хостів збору даних і вимкнути/видалити зайві компоненти системи. |
+
+---
+
+## 4. Запис та завантаження через Ventoy (`x64` UEFI + `x86` Legacy BIOS)
+
+Оскільки `scripts\build_pipeline.ps1` збирає гібридні ISO-образи з подвійним завантажувачем (`etfsboot.com` для Legacy BIOS та `efisys.bin` для UEFI), обидва образи (`x86` і `x64`) можна розмістити на одній флешці **Ventoy**.
+
+### Розмітка флешки: `MBR` або `GPT`
+* **Обирайте `MBR`** (`Option -> Partition Style -> MBR` у `Ventoy2Disk.exe`, значення за замовчуванням).
+* **Чому `MBR`:** при розмітці MBR Ventoy створює основний розділ для `.iso` та прихований системний FAT32-розділ `VTOYEFI`. Завдяки цьому флешка одночасно підтримує завантаження і в **Legacy BIOS** (на старих ПК), і в **UEFI** (на сучасних ПК).
+* **Чому не `GPT`:** старі материнські плати з Legacy BIOS часто не бачать флешки з GPT або не можуть з них завантажитися. `GPT` варто обирати лише для накопичувачів понад 2 ТБ або за умови використання виключно в UEFI.
+* **Secure Boot:** якщо потрібно ставити `x64` на ПК з увімкненим Secure Boot, активуйте `Option -> Secure Boot Support` у `Ventoy2Disk.exe` (при першому запуску на такому ПК знадобиться одноразово підтвердити MOK-ключ).
+
+### Порядок підготовки та запуску
+1. Встановіть Ventoy на флешку зі схемою **`MBR`** і скопіюйте обидва файли з `output\` на основний розділ флешки:
+   - `Win10_IoT_LTSC_2021_x64_<YYYY-MM>.iso`
+   - `Win10_IoT_LTSC_2021_x86_<YYYY-MM>.iso`
+2. Режим завантаження визначається вибором у **Boot Menu** материнської плати (`F8` / `F11` / `F12` / `Esc`):
+   - **Для `x64` (UEFI):** оберіть пункт **`UEFI: <Назва флешки>`** → у меню Ventoy виберіть `Win10_IoT_LTSC_2021_x64_...iso` → `Boot in normal mode`. Цільовий диск для Windows має бути в **GPT**.
+   - **Для `x86` (Legacy BIOS):** оберіть флешку **без префікса `UEFI:`** (на материнських платах з UEFI попередньо увімкніть **CSM / Legacy Boot**) → у меню Ventoy виберіть `Win10_IoT_LTSC_2021_x86_...iso` → `Boot in normal mode`. Цільовий диск має бути в **MBR**.
+   - *(Примітка: з-під 64-бітного UEFI образ `x86` не запуститься — для нього флешку потрібно завантажувати саме в Legacy-режимі.)*
+
+### Альтернатива через компактний WinPE (`scripts\build_winpe.ps1`)
+Якщо на цільовому ПК не спрацьовує прямий запуск `Win10_...iso` через Ventoy (`Normal mode`), оберіть у `start.ps1` режим `[2]` або `[3]` для збірки `output\WinPE_<arch>_<YYYY-MM>.iso` (~300–380 МБ, без потреби у Windows ADK):
+- базується на чистому `boot.wim` (індекс 1) із наданого ISO, містить драйвери `drivers\<arch>\`, `7z.exe` / `7z.dll`, `diskpart`, `dism`, `bcdboot`, `bootsect` та автозапускний майстер `winpe_menu.cmd`;
+- автоматично знаходить `*.iso` на флешці Ventoy та пропонує:
+  1. **Direct Install - UEFI (GPT):** розмітка GPT, витягування `install.esd`/`install.wim` + `$OEM$` + драйверів, `DISM /Apply-Image`, запис завантажувача UEFI;
+  2. **Direct Install - Legacy (MBR):** розмітка MBR, `DISM /Apply-Image` + `$OEM$` + драйвери, запис завантажувача BIOS (`bcdboot` + `bootsect`);
+  3. **Copy ISO to temp 6GB partition:** створення тимчасового активного розділу на диску й розпакування туди повного `.iso` для запуску рідного `setup.exe` без флешки;
+  4. **Command Prompt (`cmd.exe`):** ручна діагностика та відновлення.

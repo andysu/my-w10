@@ -137,7 +137,7 @@ function Get-IsoArchitecture {
                 if (Test-Path $candidate) { $wimOrEsd = $candidate; break }
             }
             if ($wimOrEsd) {
-                $wimInfo = (& dism.exe /Get-WimInfo /WimFile:"$wimOrEsd" /Index:1 2>$null) -join "`n"
+                $wimInfo = (& dism.exe /English /Get-WimInfo /WimFile:"$wimOrEsd" /Index:1 2>$null) -join "`n"
                 if ($wimInfo -match 'Architecture\s*:\s*(\S+)') {
                     $rawArch = $matches[1].Trim().ToLowerInvariant()
                     if ($rawArch -in @("amd64", "x64", "9")) { return "x64" }
@@ -322,21 +322,43 @@ $targetArch = if ($cfgArch -in @("x86", "x64")) {
 }
 Write-Host "    [OK] Цільова архітектура: $targetArch" -ForegroundColor Green
 
-# 7. Пошук та завантаження актуальних оновлень безпеки
 Write-Host ""
-Write-Host "[4/5] Пошук і завантаження актуальних оновлень безпеки ($targetArch)..." -ForegroundColor Cyan
-$fetchUpdatesScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
-$updatesArchDir = Join-Path $WorkDir "updates\$targetArch"
-if (Test-Path $fetchUpdatesScript) {
-    & $fetchUpdatesScript -TargetDir $updatesArchDir -Arch $targetArch -WindowsVersion $winVer
+Write-Host "Оберіть режим збирання:" -ForegroundColor White
+Write-Host "  [1] Повний інсталяційний ISO Windows 10 IoT LTSC (за замовчуванням)" -ForegroundColor Green
+Write-Host "  [2] Лише компактний WinPE ISO (універсальний інсталятор з .iso)" -ForegroundColor Cyan
+Write-Host "  [3] Обидва (Windows 10 IoT LTSC ISO + WinPE ISO)" -ForegroundColor Yellow
+$buildMode = (Read-Host "Ваш вибір (1/2/3, Enter = 1)").Trim()
+if ($buildMode -notin @("1", "2", "3")) { $buildMode = "1" }
+
+$winpeScript = Join-Path $WorkDir "scripts\build_winpe.ps1"
+
+if ($buildMode -in @("1", "3")) {
+    # 7. Пошук та завантаження актуальних оновлень безпеки
+    Write-Host ""
+    Write-Host "[4/5] Пошук і завантаження актуальних оновлень безпеки ($targetArch)..." -ForegroundColor Cyan
+    $fetchUpdatesScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
+    $updatesArchDir = Join-Path $WorkDir "updates\$targetArch"
+    if (Test-Path $fetchUpdatesScript) {
+        & $fetchUpdatesScript -TargetDir $updatesArchDir -Arch $targetArch -WindowsVersion $winVer
+    }
+
+    # 8. Запуск єдиного конвеєра збирання ISO
+    Write-Host ""
+    Write-Host "[5/5] Запуск конвеєра обробки ISO ($targetArch)..." -ForegroundColor Cyan
+    $pipelineScript = Join-Path $WorkDir "scripts\build_pipeline.ps1"
+    if (Test-Path $pipelineScript) {
+        & $pipelineScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch
+    } else {
+        Write-Host "    [INFO] Скрипт build_pipeline.ps1 ще не додано (Етап 3)." -ForegroundColor Yellow
+    }
 }
 
-# 8. Запуск єдиного конвеєра збирання ISO
-Write-Host ""
-Write-Host "[5/5] Запуск конвеєра обробки ISO ($targetArch)..." -ForegroundColor Cyan
-$pipelineScript = Join-Path $WorkDir "scripts\build_pipeline.ps1"
-if (Test-Path $pipelineScript) {
-    & $pipelineScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch
-} else {
-    Write-Host "    [INFO] Скрипт build_pipeline.ps1 ще не додано (Етап 3)." -ForegroundColor Yellow
+if ($buildMode -in @("2", "3")) {
+    Write-Host ""
+    Write-Host "[WinPE] Збирання компактного WinPE ISO ($targetArch)..." -ForegroundColor Cyan
+    if (Test-Path $winpeScript) {
+        & $winpeScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch
+    } else {
+        Write-Host "    [ПОМИЛКА] Скрипт build_winpe.ps1 не знайдено!" -ForegroundColor Red
+    }
 }

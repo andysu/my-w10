@@ -20,7 +20,7 @@
 4. Далі все виконується автоматично:
    - завантажуються компоненти та `tools\oscdimg.exe` з репозиторію;
    - через `fetch_updates.ps1` автоматично визначається архітектура ISO (`x86` / `x64`), знаходяться й викачуються актуальні оновлення безпеки (`LCU` + `.NET`) із Microsoft Update Catalog у `updates\<arch>\`;
-   - `build_pipeline.ps1` розпаковує ISO й інтегрує в образ **лише** оновлення безпеки (`SSU` -> `LCU` -> `.NET 4.8.1` -> `.NET CU`, з перевіркою архітектури та підсумком збірки ядра) і драйвери `drivers\<arch>\` (`Intel RST x86` / `Intel RST x64 WHQL`), офлайн-твіки, `post_install.ps1` (`$OEM$\$1\`) та ярлик `Install_Apps.cmd` (`.NET 3.5`, WinGet, Windows Terminal, Office та програми ставляться вже на встановлену Windows, переважно через WinGet), а також стискає `install.wim` в `install.esd`;
+   - `build_pipeline.ps1` визначає архітектуру з `install.wim`, лише після цього завантажує оновлення саме для неї й обов'язково інтегрує `.NET Framework 3.5` та оновлення безпеки (`SSU` -> `LCU` -> `.NET 4.8.1` -> `.NET CU`, з перевіркою архітектури та підсумком збірки ядра) і драйвери `drivers\<arch>\` (`Intel RST x86` / `Intel RST x64 WHQL`), офлайн-твіки, `post_install.ps1` (`$OEM$\$1\`) та ярлик `Install_Apps.cmd` (WinGet, Windows Terminal, Office та програми ставляться вже на встановлену Windows, переважно через WinGet), а також стискає `install.wim` в `install.esd`;
    - готовий завантажувальний ISO (`BIOS + UEFI` для Ventoy) зберігається в `output\`.
 
 ## Запис і завантаження (`Ventoy` / `Rufus`)
@@ -33,4 +33,4 @@
 - **Компактний WinPE (`WinPE_<arch>_<YYYY-MM>.iso`):** у `start.ps1` можна обрати збірку легкого WinPE (~300–380 МБ) із `7-Zip`, `DISM`, `DiskPart`, `BCDBoot`, драйверами та вбудованим майстром `winpe_menu.cmd`. Він завантажується через Ventoy, знаходить `.iso` прямо на флешці й дозволяє встановити Windows у UEFI (`GPT`), Legacy (`MBR`) або розпакувати ISO на тимчасовий розділ диска в обхід проблем `wimboot`.
 
 ## Документація
-Детальний опис архітектури, процедури збирання, драйверів, налаштування Ventoy та всіх оптимізацій дивіться у [docs/LTSC_BUILD_GUIDE.md](docs/LTSC_BUILD_GUIDE.md).
+Детальний опис архітектури, процедури збирання, драйверів, налаштування Ventoy та всіх оптимізацій дивіться у [docs/LTSC_BUILD_GUIDE.md](docs/LTSC_BUILD_GUIDE.md). Рекомендації, що ще додати для сучасної, швидкої та економної системи: [docs/RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md).

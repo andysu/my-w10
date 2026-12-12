@@ -4,7 +4,8 @@
     [Parameter(Mandatory = $true)]
     [string]$IsoPath,
     [string]$TargetArch = "auto",
-    [switch]$KeepWork
+    [switch]$KeepWork,
+    [switch]$AllowMissingUpdates
 )
 
 $ErrorActionPreference = "Stop"
@@ -77,53 +78,73 @@ if (-not (Test-Path $wimFile) -and (Test-Path $esdFile)) {
 }
 if (-not (Test-Path $wimFile)) { throw "Не знайдено install.wim у розпакованому ISO." }
 
-# 3. Визначення архітектури образу
+# 3. Визначення архітектури образу — ВИКЛЮЧНО з install.wim (оновлення качаються лише після цього)
 $wimInfo = (& dism.exe /English /Get-WimInfo /WimFile:"$wimFile" /Index:1) -join "`n"
-$detectedArch = if ($TargetArch -in @("x86", "x64")) { $TargetArch } else { "x86" }
+$detectedArch = $null
 if ($wimInfo -match 'Architecture\s*:\s*(\S+)') {
     $rawArch = $matches[1].Trim().ToLowerInvariant()
     if ($rawArch -in @("amd64", "x64", "9")) { $detectedArch = "x64" }
     elseif ($rawArch -in @("x86", "0")) { $detectedArch = "x86" }
 }
-Write-Host "    [OK] Архітектура образу: $detectedArch" -ForegroundColor Green
+if (-not $detectedArch) { throw "Не вдалося визначити архітектуру install.wim (DISM: '$rawArch'). Оновлення не завантажуються навмання." }
+if ($TargetArch -in @("x86", "x64") -and $TargetArch -ne $detectedArch) {
+    Write-Host "    [УВАГА] Передано -TargetArch $TargetArch, але образ насправді $detectedArch — використовую $detectedArch." -ForegroundColor Yellow
+}
+Write-Host "    [OK] Архітектура образу (з install.wim): $detectedArch" -ForegroundColor Green
 
+# 3a. Завантаження оновлень саме для цієї архітектури (кеш у updates\<arch>\ не перекачується)
 $updatesArchDir = Join-Path $updatesRootDir $detectedArch
-
-function Get-ArchMsuFiles {
-    # Беремо лише .msu саме для архітектури образу (назва файлу каталогу: windows10.0-kbXXXXXXX-x64_... / -x86-ndp481_...)
-    $all = @(Get-ChildItem -Path $updatesArchDir -Filter "*.msu" -ErrorAction SilentlyContinue)
-    if (Test-Path $updatesRootDir) {
-        $all += @(Get-ChildItem -Path $updatesRootDir -Filter "*.msu" -ErrorAction SilentlyContinue)
-    }
-    $archRx = "(?i)-$detectedArch(?:[-_.])"
-    $picked = @($all | Where-Object { $_.Name -match $archRx } | Sort-Object Name -Unique)
-    $skipped = @($all | Where-Object { $_.Name -notmatch $archRx })
-    foreach ($s in $skipped) {
-        Write-Host "    [INFO] Пропущено $($s.Name): не відповідає архітектурі $detectedArch" -ForegroundColor DarkGray
-    }
-    return $picked
-}
-
-$msuFiles = @(Get-ArchMsuFiles)
-if ($msuFiles.Count -eq 0) {
-    Write-Host "    [УВАГА] У $updatesArchDir немає оновлень (.msu) для $detectedArch. Пробую завантажити..." -ForegroundColor Yellow
-    $fetchScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
-    $winVer = if ($cfg -and $cfg.windowsVersion) { [string]$cfg.windowsVersion } else { "21H2" }
-    if (Test-Path $fetchScript) {
-        & $fetchScript -TargetDir $updatesArchDir -Arch $detectedArch -WindowsVersion $winVer
-    }
-    $msuFiles = @(Get-ArchMsuFiles)
-}
-if ($msuFiles.Count -eq 0) {
-    Write-Host ""
-    Write-Host "    [!!!] ОНОВЛЕННЯ НЕ БУДУТЬ ІНТЕГРОВАНІ: не знайдено жодного .msu для $detectedArch." -ForegroundColor Red
-    Write-Host "          Після встановлення Windows Update завантажить їх сам (LCU, .NET 4.8.1, .NET CU)." -ForegroundColor Red
-    $ans = (Read-Host "    Продовжити збирання БЕЗ оновлень? [y/N]").Trim()
-    if ($ans -notmatch '^(y|yes|т|так)$') { throw "Збирання зупинено: немає оновлень для $detectedArch у $updatesArchDir." }
+$fetchScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
+$winVer = if ($cfg -and $cfg.windowsVersion) { [string]$cfg.windowsVersion } else { "21H2" }
+Write-Host "    -> Пошук і завантаження оновлень безпеки та .NET для $detectedArch..." -ForegroundColor Cyan
+if (Test-Path $fetchScript) {
+    & $fetchScript -TargetDir $updatesArchDir -Arch $detectedArch -WindowsVersion $winVer
 } else {
-    Write-Host "    [OK] Оновлення для інтеграції ($detectedArch):" -ForegroundColor Green
-    $msuFiles | ForEach-Object { Write-Host "         - $($_.Name)" -ForegroundColor Gray }
+    Write-Host "    [УВАГА] Не знайдено $fetchScript — використовую лише кеш $updatesArchDir." -ForegroundColor Yellow
 }
+
+# 3b. Вибір обов'язкового набору: найновіші LCU (+SSU всередині), .NET 4.8.1 (KB5011048), .NET CU (ndp481)
+function Get-KbNumber([System.IO.FileInfo]$File) {
+    if ($File.Name -match '(?i)-kb(\d+)') { return [int64]$matches[1] } else { return [int64]0 }
+}
+function Select-RequiredUpdates {
+    param([System.IO.FileInfo[]]$Files, [string]$Arch)
+    $archRx = "(?i)-$Arch(?:[-_.])"
+    $mine = @($Files | Where-Object { $_.Name -match $archRx })
+    foreach ($s in @($Files | Where-Object { $_.Name -notmatch $archRx })) {
+        Write-Host "    [INFO] Пропущено $($s.Name): не для $Arch" -ForegroundColor DarkGray
+    }
+    $net481 = $mine | Where-Object { $_.Name -match '(?i)-kb5011048-' } | Select-Object -First 1
+    $netCu  = $mine | Where-Object { $_.Name -match '(?i)-ndp481' -and $_.Name -notmatch '(?i)-kb5011048-' } |
+        Sort-Object { Get-KbNumber $_ } -Descending | Select-Object -First 1
+    # LCU: усе, що не .NET; з кількох місяців у кеші беремо найновіший (найбільший номер KB)
+    $lcu    = $mine | Where-Object { $_.Name -notmatch '(?i)-ndp\d*|-kb5011048-' } |
+        Sort-Object { Get-KbNumber $_ } -Descending | Select-Object -First 1
+    return [PSCustomObject]@{ LCU = $lcu; Net481 = $net481; NetCU = $netCu }
+}
+
+$candidates = @(Get-ChildItem -Path $updatesArchDir -Filter "*.msu" -ErrorAction SilentlyContinue)
+$candidates += @(Get-ChildItem -Path $updatesRootDir -Filter "*.msu" -ErrorAction SilentlyContinue)
+$req = Select-RequiredUpdates -Files $candidates -Arch $detectedArch
+
+$missing = @()
+if (-not $req.LCU)    { $missing += "LCU (накопичувальне оновлення безпеки + SSU)" }
+if (-not $req.Net481) { $missing += ".NET Framework 4.8.1 (KB5011048)" }
+if (-not $req.NetCU)  { $missing += ".NET Framework 3.5/4.8.1 Cumulative Update" }
+if ($missing.Count -gt 0) {
+    Write-Host ""
+    Write-Host "    [!!!] Бракує обов'язкових оновлень для ${detectedArch}:" -ForegroundColor Red
+    $missing | ForEach-Object { Write-Host "          - $_" -ForegroundColor Red }
+    if (-not $AllowMissingUpdates) {
+        throw "Збирання зупинено: немає обов'язкових оновлень у $updatesArchDir (покладіть .msu вручну або перезапустіть з -AllowMissingUpdates)."
+    }
+    Write-Host "    [УВАГА] Продовжую без них (-AllowMissingUpdates)." -ForegroundColor Yellow
+}
+
+# Порядок: LCU (SSU -> LCU) -> .NET 4.8.1 -> .NET CU
+$msuFiles = @($req.LCU, $req.Net481, $req.NetCU | Where-Object { $_ })
+Write-Host "    [OK] Оновлення для інтеграції ($detectedArch):" -ForegroundColor Green
+$msuFiles | ForEach-Object { Write-Host "         - $($_.Name)" -ForegroundColor Gray }
 
 $driversArchDir = Join-Path $WorkDir "drivers\$detectedArch"
 $hasDrivers = (Test-Path $driversArchDir) -and (@(Get-ChildItem -Path $driversArchDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
@@ -162,11 +183,21 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати install.wim!" }
     $wimMounted = $true
 
-    # В образ інтегруються ЛИШЕ оновлення та драйвери.
-    # .NET 3.5, Terminal, WinGet, Office та програми ставляться після встановлення (post_install.ps1).
+    # В образ інтегруються: .NET Framework 3.5 + оновлення (SSU/LCU, .NET 4.8.1, .NET CU) + драйвери.
+    # Terminal, WinGet, Office та програми ставляться після встановлення (post_install.ps1).
     $kernelPath = Join-Path $mountDir "Windows\System32\ntoskrnl.exe"
     $buildBefore = (Get-Item $kernelPath -ErrorAction SilentlyContinue).VersionInfo.FileVersionRaw
     $integrated = @()
+
+    # 5.0 .NET Framework 3.5 (обов'язково) — ДО оновлень, щоб .NET CU пропатчив і 3.5
+    $sxsDir = Join-Path $isoDir "sources\sxs"
+    if (-not (Get-ChildItem -Path $sxsDir -Filter "*netfx3*.cab" -ErrorAction SilentlyContinue)) {
+        throw "У ISO немає sources\sxs\*netfx3*.cab — неможливо інтегрувати .NET Framework 3.5."
+    }
+    Write-Host "    -> Інтеграція .NET Framework 3.5 (NetFx3) із sources\sxs..." -ForegroundColor Cyan
+    & dism.exe /Image:"$mountDir" /Enable-Feature /FeatureName:NetFx3 /All /Source:"$sxsDir" /LimitAccess
+    if ($LASTEXITCODE -notin @(0, 3010)) { throw "Помилка інтеграції .NET Framework 3.5 (код $LASTEXITCODE)" }
+    $integrated += "NetFx3 (.NET Framework 3.5)"
 
     # 5a. Упорядкована інтеграція оновлень: SSU -> Windows LCU -> .NET 4.8.1 (KB5011048) -> .NET Cumulative
     if ($msuFiles.Count -gt 0) {
@@ -214,6 +245,18 @@ try {
     $integrated | ForEach-Object { Write-Host "         - $_" -ForegroundColor Gray }
     if ($buildBefore -and $buildAfter) {
         Write-Host "    [OK] Збірка ядра: $buildBefore -> $buildAfter" -ForegroundColor Green
+    }
+
+    # Контроль: що реально стоїть в образі
+    $featInfo = (& dism.exe /English /Image:"$mountDir" /Get-FeatureInfo /FeatureName:NetFx3) -join "`n"
+    $netfx3State = if ($featInfo -match '(?m)^State\s*:\s*(\w+)') { $matches[1] } else { "Unknown" }
+    $pkgList = (& dism.exe /English /Image:"$mountDir" /Get-Packages /Format:Table) -join "`n"
+    Write-Host "    [OK] NetFx3: $netfx3State" -ForegroundColor $(if ($netfx3State -eq "Enabled") { "Green" } else { "Red" })
+    if ($netfx3State -ne "Enabled") { throw ".NET Framework 3.5 не увімкнено в образі (стан: $netfx3State)" }
+    foreach ($pat in @("RollupFix", "KB5011048", "DotNetRollup")) {
+        $hit = ($pkgList -split "`n" | Where-Object { $_ -match $pat } | Select-Object -First 1)
+        if ($hit) { Write-Host "    [OK] $($hit.Trim())" -ForegroundColor Green }
+        else { Write-Host "    [INFO] Пакет '$pat' у списку DISM не знайдено (перевірте журнал вище)." -ForegroundColor Yellow }
     }
 
     # 5b. Інтеграція драйверів у install.wim

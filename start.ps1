@@ -96,7 +96,6 @@ $cfg = if (Test-Path $cfgPath) {
     try { Get-Content -Path $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null }
 } else { $null }
 
-$winVer = if ($cfg -and $cfg.windowsVersion) { [string]$cfg.windowsVersion } else { "21H2" }
 $cfgArch = if ($cfg -and $cfg.targetArch) { [string]$cfg.targetArch } else { "auto" }
 
 $refIsos = @(
@@ -333,18 +332,10 @@ if ($buildMode -notin @("1", "2", "3")) { $buildMode = "1" }
 $winpeScript = Join-Path $WorkDir "scripts\build_winpe.ps1"
 
 if ($buildMode -in @("1", "3")) {
-    # 7. Пошук та завантаження актуальних оновлень безпеки
+    # 7. Запуск єдиного конвеєра збирання ISO.
+    #    Оновлення (LCU+SSU, .NET 4.8.1, .NET CU) конвеєр качає сам — лише ПІСЛЯ визначення архітектури з install.wim.
     Write-Host ""
-    Write-Host "[4/5] Пошук і завантаження актуальних оновлень безпеки ($targetArch)..." -ForegroundColor Cyan
-    $fetchUpdatesScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
-    $updatesArchDir = Join-Path $WorkDir "updates\$targetArch"
-    if (Test-Path $fetchUpdatesScript) {
-        & $fetchUpdatesScript -TargetDir $updatesArchDir -Arch $targetArch -WindowsVersion $winVer
-    }
-
-    # 8. Запуск єдиного конвеєра збирання ISO
-    Write-Host ""
-    Write-Host "[5/5] Запуск конвеєра обробки ISO ($targetArch)..." -ForegroundColor Cyan
+    Write-Host "[4/5] Запуск конвеєра обробки ISO (оновлення завантажаться після перевірки архітектури install.wim)..." -ForegroundColor Cyan
     $pipelineScript = Join-Path $WorkDir "scripts\build_pipeline.ps1"
     if (Test-Path $pipelineScript) {
         & $pipelineScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch

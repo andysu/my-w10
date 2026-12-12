@@ -11,23 +11,20 @@ Status of `my-w10` as of December 2026. Every recommendation of the earlier repo
 | What | Where | Required |
 | :--- | :--- | :---: |
 | `.NET Framework 3.5` from `sources\sxs` (before the updates, so the .NET CU patches it too) | `install.wim` | yes |
-| SSU + LCU (newest in the cache) | `install.wim`, `boot.wim` (every index) | yes |
+| SSU + LCU (newest in the cache) | `install.wim`; `boot.wim` only with `-ServiceBootWim` | yes |
 | `.NET Framework 4.8.1` (KB5011048) + `.NET 3.5/4.8.1 CU` (ndp481) | `install.wim` | yes |
 | **Safe OS Dynamic Update** + SSU | `winre.wim` (recovery environment) | if in the catalog |
 | **Setup Dynamic Update** | setup `sources\` | if in the catalog |
 | **Microsoft Defender update kit** (platform, engine, signatures) | `install.wim` | if available |
 | Storage drivers `drivers\<arch>\` | `install.wim`, `boot.wim` | if present |
-| **Ethernet drivers** `drivers_net\<arch>\` (onboard, PCI, PCIe; no Wi-Fi, no USB; list in `config/net_drivers.json`) | `install.wim` | if in the catalog |
 
 - Updates and drivers are downloaded **only after** the architecture is read from `install.wim`.
 - The Dynamic Update type comes from the catalog description: `SetupUpdate` → Setup DU, `ComponentUpdate` → Safe OS DU. Server packages and "Dynamic Cumulative Update" entries are skipped.
-- Every `.msu`, `.cab` and the Defender script must carry a valid **Microsoft Corporation** signature; otherwise the build stops. Network driver packages must be signed by Microsoft (WHQL, "Microsoft Windows Hardware Compatibility Publisher").
-- `boot.wim` and `winre.wim` are cleaned (`/ResetBase`) and re-exported after servicing.
-- Ethernet drivers, test run of December 2026:
-  - **`x64`:** all 13 families covered by 7 packages, 11 MB in total.
-  - **`x86`:** 7 of 13 families covered by 4 packages, 8 MB (RTL8111/8168, RTL810x, RTL8125, Killer E3000, I210, I211, AQC107). Vendors publish no 32-bit Windows 10 drivers for Intel I217/I218/I219/I225/I226, Realtek RTL8126 or Killer E2x00 in the catalog.
-  - A family without its own package counts as covered when another package's INF lists its Hardware ID (on `x86`, `rt640x86.inf` also serves RTL8111/8168 and RTL8125).
-- **Signatures on `x86`:** per Microsoft's DISM documentation, signed drivers are required only for 64-bit images, and 32-bit Windows 10 does not enforce kernel driver signing unless Secure Boot is on, which 32-bit PCs rarely have. Not tested here. Any vendor driver, signed or not, can therefore go into `drivers\x86\`: the pipeline adds that folder to `install.wim` and `boot.wim` (the modified Intel RST `x86` driver already works this way). The catalog downloader still requires a Microsoft signature, because it only uses that to check the download is genuine; every catalog package is signed anyway.
+- Every `.msu`, `.cab` and the Defender script must carry a valid **Microsoft Corporation** signature; otherwise the build stops.
+- `winre.wim` (and `boot.wim` with `-ServiceBootWim`) are cleaned (`/ResetBase`) and re-exported after servicing.
+- Network drivers are not integrated; Windows Update installs them after setup (`post_install.ps1` step `[1b]` triggers the scan at once).
+- **Signatures on `x86`:** per Microsoft's DISM documentation, signed drivers are required only for 64-bit images, and 32-bit Windows 10 does not enforce kernel driver signing unless Secure Boot is on, which 32-bit PCs rarely have. Not tested here. Any vendor driver can therefore go into `drivers\x86\` (the modified Intel RST `x86` driver already works this way).
+- **Build speed:** keep the temporary files on an SSD (`-ScratchDir`, offered by `start.ps1` when the work folder is on an HDD). On an old HDD the DISM steps take hours.
 
 ---
 
@@ -76,7 +73,7 @@ Restores driver delivery if it was disabled and installs missing drivers from Wi
 
 ## 3. Making the output ISO smaller
 
-Already done: `install.esd` with `/Compress:recovery` (the strongest compression DISM has, about 30 % smaller than a `max`-compressed WIM), `/ResetBase` on `install.wim`, `boot.wim` and `winre.wim`, removal of `sources\sxs`, re-export of every serviced image, one architecture per ISO, and de-duplication of network driver packages. `build_pipeline.ps1 -NoResetBase` and `-KeepSxs` turn the two size options off.
+Already done: `install.esd` with `/Compress:recovery` (the strongest compression DISM has, about 30 % smaller than a `max`-compressed WIM), `/ResetBase` on `install.wim` and `winre.wim`, removal of `sources\sxs`, re-export of every serviced image, and one architecture per ISO. `build_pipeline.ps1 -NoResetBase` and `-KeepSxs` turn the two size options off.
 
 The sizes below are typical values from servicing Windows 10 21H2 images, not measurements of this project's ISO. Measure your own build before and after.
 

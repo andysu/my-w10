@@ -26,28 +26,25 @@ The project targets the Ukrainian (`uk-ua`) edition. For other languages see [Bu
 4. **Security updates (`scripts\fetch_updates.ps1`, called by the pipeline only after the architecture is read from `install.wim`):**
    - Queries the **Microsoft Update Catalog** for the newest cumulative update (`Cumulative Update for Windows 10 Version 21H2 for <arch>-based Systems`), `.NET Framework 4.8.1` (KB5011048), the `.NET 3.5/4.8.1` cumulative update, and the Setup / Safe OS Dynamic Updates, and resolves direct `.msu` / `.cab` links.
    - Uses the cache in `updates\<arch>\` (by name and `KB`), so files are not downloaded twice and `x86` / `x64` never mix.
-5. **Ethernet drivers (`scripts\fetch_net_drivers.ps1`):**
-   - For every family in `config\net_drivers.json`, finds the newest WHQL package for Windows 10 (`Vibranium`), checks the Microsoft signature, detects the architecture from the PE header of its `.sys` files and keeps it in `drivers_net\<arch>\<updateId>\`.
-   - An older package is dropped when a newer package with the same INF name lists all of its Hardware IDs (for example, one Realtek `rt640x64` package for RTL8111, RTL8125 and RTL8126). Only wired Ethernet (onboard, PCI, PCIe) is in the list; Wi-Fi and USB adapters are left out.
-6. **Image pipeline (`scripts\build_pipeline.ps1`):**
-   - Checks free disk space (`>= 15 GB` recommended).
+5. **Image pipeline (`scripts\build_pipeline.ps1`):**
+   - Checks free disk space (`>= 15 GB` recommended). Temporary files go to `-ScratchDir` when given (`start.ps1` offers an SSD folder when the work folder is on an HDD). Leftover mounts of an interrupted build are discarded first (`DISM /Unmount-Wim /Discard`, `/Cleanup-Wim`).
    - Mounts and copies the ISO to `work\ISO_Files\`, clears `Read-Only`, converts a source `install.esd` to `install.wim` when needed and reads the architecture from `install.wim` itself (it stops instead of guessing if that fails). Only then are updates and drivers downloaded for that architecture.
    - Picks the newest `.msu` of that architecture: LCU (+SSU), `.NET 4.8.1` (KB5011048), `.NET CU` (ndp481). If any is missing the build stops (override: `-AllowMissingUpdates`). It also downloads the **Setup DU** and **Safe OS DU** (type detected from the catalog description) and the official **Microsoft Defender update kit**.
    - Requires a valid **Microsoft Corporation** signature on every `.msu`/`.cab` and on the Defender script; an invalid signature stops the build.
    - Expands the Setup DU into the setup `sources\` folder.
-   - Services `boot.wim` (every index: `1` WinPE, `2` Setup): SSU + LCU + `drivers\<arch>\`, `/ResetBase`, re-export with maximum compression.
+   - Adds `drivers\<arch>\` to `boot.wim` (every index: `1` WinPE, `2` Setup). With `-ServiceBootWim` it also adds SSU + LCU, runs `/ResetBase` and re-exports with maximum compression; this is off by default because it is two more long DISM passes and setup is already updated by the Setup DU.
    - Mounts `install.wim` (index `1`) into `mount\` and in **one pass**:
      - enables `.NET Framework 3.5` from `sources\sxs` (mandatory, before the updates so that the .NET CU patches 3.5 too);
      - adds `SSU-*.cab` first, then the `LCU` and `.NET` cabs, prints the kernel build "before → after" and verifies the NetFx3 state and the `RollupFix` / `KB5011048` / `DotNetRollup` packages;
      - services the recovery environment `Windows\System32\Recovery\winre.wim`: SSU + Safe OS DU, `/ResetBase`, re-export;
-     - adds `drivers\<arch>\` and every package from `drivers_net\<arch>\` (one by one; a failing driver is reported and skipped);
+     - adds `drivers\<arch>\`;
      - applies offline registry tweaks (`AllowTelemetry=0`, `DODownloadMode=0`, `DisableWindowsConsumerFeatures=1`, `DiagTrack\Start=4`, `StartupDelayInMSec=0`);
      - cleans `WinSxS` with `DISM /StartComponentCleanup /ResetBase`: superseded component versions are removed, so the image is several hundred MB smaller. Windows Update keeps working, but the updates integrated into the image cannot be uninstalled. `-NoResetBase` keeps them removable.
    - Commits `install.wim`, applies the Microsoft Defender update kit (`DefenderUpdateWinImage.ps1`), prints a summary of everything integrated and compresses the image into `install.esd` (`/Compress:recovery`).
    - Deletes `sources\sxs` from the ISO: .NET 3.5 is already enabled in the image (if it is ever turned off, `post_install.ps1` enables it again from Windows Update). `-KeepSxs` keeps the folder.
    - Copies `scripts\post_install.ps1` to the ISO root and to `sources\$OEM$\$1\post_install.ps1`, creates the `Install_Apps.cmd` shortcut on the public desktop and keeps a copy of the drivers in `ISO_Files\drivers\`.
    - Builds the bootable ISO (`BIOS + UEFI`) `output\Win10_IoT_LTSC_2021_<arch>_<YYYY-MM>.iso` with `tools\oscdimg.exe`, computes its `SHA256` and removes `work\` and `mount\`.
-7. **After setup on the target PC (`C:\post_install.ps1`):**
+6. **After setup on the target PC (`C:\post_install.ps1`):**
    - After the first sign-in, open `Install_Apps.cmd` on the desktop and pick the optimizations and apps.
    - Automatic mode `[1]` installs the base (tuning, drivers, WinGet, runtimes, Windows Terminal, privacy) and then asks yes/no for each optional app that is missing: Office LTSC 2024 (default no), PDF viewer, 7-Zip, Firefox (default yes), WPD and the light apps (default no). Nothing optional is installed without a "yes".
    - **Principle:** only `.NET Framework 3.5`, updates and drivers are integrated into the image; everything else (WinGet, runtimes, Windows Terminal, Office, apps) is installed on the running system, mostly through WinGet.
@@ -60,10 +57,8 @@ The project targets the Ukrainian (`uk-ua`) edition. For other languages see [Bu
 | :--- | :--- |
 | `start.ps1` / `start.cmd` | Bootstrapper from GitHub, folder setup, ISO selection/download, pipeline orchestration |
 | `config/build.json` | Build settings (`githubUser`, `targetArch`, `windowsVersion`, `appsMode`, `outputIsoPrefix`, `referenceIsos`) |
-| `config/net_drivers.json` | Network adapter families (name + Hardware ID) whose drivers go into the image |
 | `scripts/fetch_tools.ps1` | Checks `tools\oscdimg.exe` and downloads it from GitHub when missing |
 | `scripts/fetch_updates.ps1` | Finds and downloads the security / .NET updates and Dynamic Updates from the Microsoft Update Catalog |
-| `scripts/fetch_net_drivers.ps1` | Finds and downloads WHQL network drivers from the Microsoft Update Catalog |
 | `scripts/build_pipeline.ps1` | Full cycle: ISO extraction, DISM servicing, drivers, offline tweaks, ESD and `oscdimg.exe` |
 | `scripts/build_winpe.ps1` | Builds the compact `WinPE_<arch>_<YYYY-MM>.iso` with `7-Zip`, drivers and the `winpe_menu.cmd` wizard |
 | `scripts/post_install.ps1` | Interactive post-setup configuration: optimizations, privacy, drivers from Windows Update, software |

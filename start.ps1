@@ -331,6 +331,41 @@ if ($buildMode -notin @("1", "2", "3")) { $buildMode = "1" }
 
 $winpeScript = Join-Path $WorkDir "scripts\build_winpe.ps1"
 
+# 6a. DISM writes tens of thousands of small files while servicing an image: on an HDD that takes hours,
+#     on an SSD minutes. If the work folder is on an HDD, offer an SSD folder for the temporary files.
+function Get-VolumeMedia([string]$Letter) {
+    try {
+        $part = Get-Partition -DriveLetter $Letter -ErrorAction Stop
+        $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { $_.DeviceId -eq [string]$part.DiskNumber } | Select-Object -First 1
+        if (-not $pd) { return "?" }
+        if ($pd.BusType -eq "USB") { return "USB" }
+        if ($pd.MediaType -eq "SSD" -or ($pd.MediaType -eq "Unspecified" -and $pd.SpindleSpeed -eq 0)) { return "SSD" }
+        if ($pd.MediaType -eq "HDD") { return "HDD" }
+    } catch {}
+    return "?"
+}
+$scratchDir = ""
+$workLetter = (Resolve-Path $WorkDir).Path.Substring(0, 1)
+$workMedia = Get-VolumeMedia $workLetter
+if ($workMedia -in @("HDD", "USB")) {
+    Write-Host ""
+    Write-Host "    [УВАГА] Робоча тека $WorkDir на повільному диску ($workMedia): обробка образу DISM займе години." -ForegroundColor Yellow
+    $ssdVols = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq "Fixed" -and $_.SizeRemaining -gt 30GB } |
+        Where-Object { (Get-VolumeMedia ([string]$_.DriveLetter)) -eq "SSD" } | Sort-Object SizeRemaining -Descending)
+    if ($ssdVols.Count -gt 0) {
+        Write-Host "    SSD з вільним місцем для тимчасових файлів (work, mount):" -ForegroundColor Gray
+        $ssdVols | ForEach-Object { Write-Host ("      {0}:  {1} ГБ вільно" -f $_.DriveLetter, [math]::Round($_.SizeRemaining / 1GB)) -ForegroundColor Gray }
+        $defScratch = "$($ssdVols[0].DriveLetter):\my-w10-scratch"
+        $ans = (Read-Host "    Тимчасова тека на SSD (Enter = $defScratch, N = лишити на $workLetter`:)").Trim()
+        if ($ans -notin @("N", "n", "Н", "н")) { $scratchDir = if ($ans) { $ans.Trim('"') } else { $defScratch } }
+        if ($scratchDir) { Write-Host "    [OK] Тимчасові файли: $scratchDir (кеш оновлень і готовий ISO лишаються в $WorkDir)" -ForegroundColor Green }
+    } else {
+        Write-Host "    SSD з понад 30 ГБ вільного місця не знайдено — збирання буде повільним." -ForegroundColor Yellow
+    }
+}
+$scratchArgs = @{}
+if ($scratchDir) { $scratchArgs["ScratchDir"] = $scratchDir }
+
 if ($buildMode -in @("1", "3")) {
     # 7. Run the ISO build pipeline.
     #    The pipeline downloads the updates (LCU+SSU, .NET 4.8.1, .NET CU) itself, only AFTER reading the architecture from install.wim.
@@ -338,7 +373,7 @@ if ($buildMode -in @("1", "3")) {
     Write-Host "[4/5] Запуск конвеєра обробки ISO (оновлення завантажаться після перевірки архітектури install.wim)..." -ForegroundColor Cyan
     $pipelineScript = Join-Path $WorkDir "scripts\build_pipeline.ps1"
     if (Test-Path $pipelineScript) {
-        & $pipelineScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch
+        & $pipelineScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch @scratchArgs
     } else {
         Write-Host "    [INFO] Скрипт build_pipeline.ps1 ще не додано (Етап 3)." -ForegroundColor Yellow
     }
@@ -348,7 +383,7 @@ if ($buildMode -in @("2", "3")) {
     Write-Host ""
     Write-Host "[WinPE] Збирання компактного WinPE ISO ($targetArch)..." -ForegroundColor Cyan
     if (Test-Path $winpeScript) {
-        & $winpeScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch
+        & $winpeScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch @scratchArgs
     } else {
         Write-Host "    [ПОМИЛКА] Скрипт build_winpe.ps1 не знайдено!" -ForegroundColor Red
     }

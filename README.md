@@ -22,21 +22,25 @@ Supported reference images (`uk-ua`):
 4. Everything else runs automatically:
    - the scripts and `tools\oscdimg.exe` are downloaded from this repository;
    - `build_pipeline.ps1` detects the architecture from `install.wim`, and only then downloads the updates for that architecture from the Microsoft Update Catalog;
-   - it integrates, mandatorily, `.NET Framework 3.5` and the security updates (`SSU` → `LCU` → `.NET 4.8.1` → `.NET CU`), plus Setup / Safe OS Dynamic Update, the Microsoft Defender update kit, the storage drivers in `drivers\<arch>\` (`Intel RST`) and the **wired Ethernet drivers** (onboard, PCI, PCIe; see below);
+   - it integrates, mandatorily, `.NET Framework 3.5` and the security updates (`SSU` → `LCU` → `.NET 4.8.1` → `.NET CU`), plus Setup / Safe OS Dynamic Update, the Microsoft Defender update kit and the storage drivers in `drivers\<arch>\` (`Intel RST`);
    - it applies offline registry tweaks, cleans WinSxS with `/ResetBase`, copies `post_install.ps1` (`$OEM$\$1\`) and the `Install_Apps.cmd` shortcut, compresses `install.wim` into `install.esd` and removes `sources\sxs` (no longer needed once .NET 3.5 is in the image);
    - the bootable ISO (`BIOS + UEFI`, works with Ventoy) is written to `output\`.
 5. After Windows is installed, run `Install_Apps.cmd` on the desktop. WinGet, runtimes, Windows Terminal, Office and apps are installed on the running system, mostly through WinGet. Only .NET 3.5, updates and drivers go into the image.
    - Automatic mode `[1]` installs the base: tuning, drivers from Windows Update, WinGet, runtimes, Windows Terminal, privacy settings.
    - **Office and the other apps are optional.** Mode `[1]` asks yes/no for each one that is not installed yet: Office (default **no**), PDF viewer, 7-Zip, Firefox (default yes), WPD and the light apps (default no). Mode `[2]` asks about every item, including the base.
 
-## Ethernet drivers: internet right after setup
+## Build speed: use an SSD
 
-- `config/net_drivers.json` lists 13 common **wired Ethernet** families: onboard, PCI and PCIe chips from Realtek (RTL8111/8168, RTL810x, RTL8125, RTL8126), Intel (I210/I211, I217/I218, I219, I225, I226), Killer and Marvell/Aquantia, one Hardware ID per family. Wi-Fi and USB adapters are deliberately left out: a cable is the reliable way to get online for the first time, and Windows Update then delivers the Wi-Fi driver.
-- Older chips (Intel 82579/82574L, Atheros AR81xx, Broadcom NetXtreme) have no Windows 10 package in the catalog, so they are not in the list. As far as I know Windows 10 ships built-in drivers for many of them, but this was not tested.
-- `scripts/fetch_net_drivers.ps1` searches the Microsoft Update Catalog for WHQL drivers for Windows 10 (`Vibranium` = 2004–22H2, so 21H2 / LTSC 2021 is covered). It checks the Microsoft signature, detects the package architecture from the PE header of its `.sys` files and drops older duplicates whose Hardware IDs are covered by a newer package. Results are cached in `drivers_net\<arch>\`. The catalog throttles bursts of searches, so the script paces its requests, retries empty answers, and when the catalog does not answer it keeps the package already in the cache instead of dropping it.
-- The packages are added to `install.wim` only (setup itself does not need a network), one by one, so a single failing driver does not stop the build.
-- Families with no Windows 10 package in the catalog are skipped and listed at the end of the step. In the December 2026 test run, `x64` covered all 13 families (7 packages, 11 MB) and `x86` covered 7 (4 packages, 8 MB): there are no 32-bit drivers for the newer Intel I217–I226, Realtek RTL8126 and Killer E2x00 chips.
-- For `x86`, drivers do not need a signature (DISM requires one only for 64-bit images). To support a chip the catalog lacks, put the vendor's 32-bit driver into `drivers\x86\<name>\`; the pipeline adds every `.inf` there to the image.
+DISM writes tens of thousands of small files while it services an image. On an old HDD the build takes hours; on an SSD it takes a fraction of that.
+- `start.ps1` checks the disk of the work folder. If it is an HDD (or a USB disk), it lists the SSDs with more than 30 GB free and offers a folder there for the temporary files (`work\`, `mount\`), for example `E:\my-w10-scratch`. The update cache and the finished ISO stay in the work folder.
+- The same option exists as `build_pipeline.ps1 -ScratchDir <folder>` and `build_winpe.ps1 -ScratchDir <folder>`.
+- The LCU is no longer added to `boot.wim` by default: that meant two more long DISM passes, and setup itself is already updated by the Setup Dynamic Update. `build_pipeline.ps1 -ServiceBootWim` turns it back on.
+- An interrupted build used to leave an image mounted in `mount\`, and the next build then failed with `0xC1420114`. Both scripts now discard leftover mounts and run `DISM /Cleanup-Wim` before they start, and stop with a clear message if a folder is still in use.
+
+## Drivers
+
+Only the storage drivers in `drivers\<arch>\` (Intel RST) are integrated. Network drivers are not: after setup, Windows Update installs drivers for devices that have none.
+- For `x86`, drivers do not need a signature (per Microsoft's DISM documentation, one is required only for 64-bit images). Any `.inf` driver placed in `drivers\<arch>\<name>\` is added to `install.wim` and `boot.wim`.
 
 How Windows Update delivers drivers after setup, and what `post_install.ps1` adds:
 - Windows 10 installs drivers from Windows Update for devices that have **no driver** (device installation setting `SearchOrderConfig=1`), but only during the scheduled scan, often hours after setup, and only once the PC is online.
@@ -55,7 +59,7 @@ The build steps, updates and drivers do not depend on the language. Only the fol
 5. **Firefox language** — `scripts/post_install.ps1`, the two `download.mozilla.org` URLs: `lang=uk` → `lang=en-US`, `lang=de`, `lang=pl`, …
 6. **Output name (optional)** — `config/build.json` → `outputIsoPrefix` (default `Win10_IoT_LTSC_2021`), for example `Win10_LTSC_2021_en-us`.
 7. **Script messages (optional)** — the console text of `start.ps1`, `scripts/*.ps1` and the WinPE menu is Ukrainian. Translating it is cosmetic: it does not change what is built. Keep the files in UTF-8 with BOM and CRLF (`start.ps1` UTF-8 **without** BOM), which `.github/workflows/validate.yml` checks.
-8. **Nothing to change** for `fetch_updates.ps1` (LCU, .NET, Dynamic Update are language-neutral), the Defender kit, `drivers\`, `config/net_drivers.json`, WinGet packages, or the registry tweaks: they use GUIDs and registry names, not localized display names.
+8. **Nothing to change** for `fetch_updates.ps1` (LCU, .NET, Dynamic Update are language-neutral), the Defender kit, `drivers\`, WinGet packages, or the registry tweaks: they use GUIDs and registry names, not localized display names.
 9. **Check the result.** Run the build, then confirm in the log that the step summary lists the LCU, `KB5011048`, the .NET CU and `NetFx3 : Enabled`. Install in a VM and check that the setup, the lock screen and Office are in the target language.
 
 Adding a second language *next to* Ukrainian (two editions from one repository) works the same way: add both sets of entries to `referenceIsos`/`$refIsos` (the ISO is matched by hash) and make the Office/Firefox language follow the system with `MatchOS` and a culture lookup (`(Get-Culture).Name`).

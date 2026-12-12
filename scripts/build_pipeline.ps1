@@ -7,15 +7,20 @@
     [switch]$KeepWork,
     [switch]$AllowMissingUpdates,
     [switch]$NoResetBase,    # skip /ResetBase on install.wim (keeps integrated updates removable)
-    [switch]$KeepSxs         # keep sources\sxs on the ISO
+    [switch]$KeepSxs,        # keep sources\sxs on the ISO
+    [switch]$ServiceBootWim, # also add SSU + LCU to boot.wim (two long DISM passes; Setup DU already updates setup)
+    [string]$ScratchDir      # put work\ and mount\ on this folder (use an SSD: DISM is very slow on an HDD)
 )
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$workRoot   = Join-Path $WorkDir "work"
+# Temporary files (extracted ISO, mount points) go to -ScratchDir when given, otherwise into the work folder
+$scratchRoot = if ([string]::IsNullOrWhiteSpace($ScratchDir)) { $WorkDir } else { $ScratchDir }
+if (-not (Test-Path $scratchRoot)) { New-Item -ItemType Directory -Path $scratchRoot -Force | Out-Null }
+$workRoot   = Join-Path $scratchRoot "work"
 $isoDir     = Join-Path $workRoot "ISO_Files"
-$mountDir   = Join-Path $WorkDir "mount"
+$mountDir   = Join-Path $scratchRoot "mount"
 $updatesRootDir = Join-Path $WorkDir "updates"
 $toolsDir       = Join-Path $WorkDir "tools"
 $outputDir      = Join-Path $WorkDir "output"
@@ -31,17 +36,29 @@ if (-not (Test-Path $IsoPath)) { throw "ISO файл не знайдено: $Iso
 if (-not (Test-Path $oscdimg)) { throw "Не знайдено oscdimg.exe: $oscdimg" }
 
 # 1. Check free disk space (at least 15 GB)
-$driveRoot = [System.IO.Path]::GetPathRoot((Resolve-Path $WorkDir).Path)
+$driveRoot = [System.IO.Path]::GetPathRoot((Resolve-Path $scratchRoot).Path)
 $driveInfo = Get-PSDrive -Name $driveRoot.TrimEnd(':\') -ErrorAction SilentlyContinue
 if ($driveInfo -and ($driveInfo.Free / 1GB) -lt 15) {
     Write-Host "    [УВАГА] На диску $driveRoot менше 15 ГБ вільного місця ($([math]::Round($driveInfo.Free / 1GB, 1)) ГБ)." -ForegroundColor Yellow
 }
 
-# Prepare clean work folders
-foreach ($d in @($workRoot, $mountDir)) {
-    if (Test-Path $d) { Remove-Item -Path $d -Recurse -Force -ErrorAction SilentlyContinue }
-    New-Item -ItemType Directory -Path $d -Force | Out-Null
+# Leftovers of an interrupted build: an image still mounted in a mount folder makes the next mount fail
+# (0xC1420114) and Remove-Item cannot delete it. Discard such mounts, clean up DISM, then verify the folders are gone.
+function Clear-StaleMounts([string[]]$Dirs) {
+    foreach ($d in $Dirs) {
+        if (Test-Path $d) { & dism.exe /English /Unmount-Wim /MountDir:"$d" /Discard 2>&1 | Out-Null }
+    }
+    & dism.exe /English /Cleanup-Wim 2>&1 | Out-Null
+    foreach ($d in $Dirs) {
+        if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $d) {
+            throw "Тека $d досі зайнята (змонтований образ або відкриті файли). Закрийте Провідник/антивірус у цій теці або перезавантажте ПК і повторіть."
+        }
+    }
 }
+# Prepare clean work folders
+Clear-StaleMounts @($mountDir, (Join-Path $scratchRoot "mount_re"), (Join-Path $scratchRoot "mount_def"), $workRoot)
+foreach ($d in @($workRoot, $mountDir)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 New-Item -ItemType Directory -Path $isoDir -Force | Out-Null
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 
@@ -151,19 +168,6 @@ $msuFiles | ForEach-Object { Write-Host "         - $($_.Name)" -ForegroundColor
 $driversArchDir = Join-Path $WorkDir "drivers\$detectedArch"
 $hasDrivers = (Test-Path $driversArchDir) -and (@(Get-ChildItem -Path $driversArchDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
 
-# 3b'. Wired Ethernet drivers (onboard / PCI / PCIe) from the Microsoft Update Catalog, so the internet works right after setup.
-# install.wim only: setup does not need a network. WHQL packages signed by Microsoft; cache in drivers_net\<arch>\.
-$netDriversDir = Join-Path $WorkDir "drivers_net\$detectedArch"
-$netFetch = Join-Path $WorkDir "scripts\fetch_net_drivers.ps1"
-$netList = Join-Path $WorkDir "config\net_drivers.json"
-if ((Test-Path $netFetch) -and (Test-Path $netList)) {
-    try {
-        & $netFetch -TargetDir $netDriversDir -Arch $detectedArch -ConfigPath $netList
-    } catch {
-        Write-Host "    [УВАГА] Мережеві драйвери не оновлено: $($_.Exception.Message) — використовую кеш." -ForegroundColor Yellow
-    }
-}
-$hasNetDrivers = (Test-Path $netDriversDir) -and (@(Get-ChildItem -Path $netDriversDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
 
 # 3c. Digital signatures: everything that goes into the image must be signed by Microsoft
 function Assert-MicrosoftSigned([string]$Path) {
@@ -262,27 +266,30 @@ if ($setupDuCab) {
     Write-Host "    [INFO] Setup Dynamic Update відсутній — інсталятор лишається з ISO." -ForegroundColor Yellow
 }
 
-# 4a. boot.wim (every index: 1 = WinPE, 2 = Windows Setup): SSU + LCU + drivers, cleanup, compression
+# 4a. boot.wim (every index: 1 = WinPE, 2 = Windows Setup): drivers; SSU + LCU, cleanup and compression only with -ServiceBootWim.
+# The LCU in boot.wim means two long DISM passes (often the slowest part of the build); setup itself is updated by the Setup DU.
+$bootLcu = if ($ServiceBootWim) { $lcuSet } else { $null }
+if (-not $ServiceBootWim) { Write-Host "    [INFO] boot.wim: без LCU (швидше; увімкнути: -ServiceBootWim)." -ForegroundColor DarkGray }
 if (Test-Path $bootWim) {
     $bootInfo = (& dism.exe /English /Get-WimInfo /WimFile:"$bootWim") -join "`n"
     $bootIdx = @([regex]::Matches($bootInfo, '(?m)^Index\s*:\s*(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
     foreach ($idx in $bootIdx) {
-        if (-not $lcuSet -and -not $hasDrivers) { break }
+        if (-not $bootLcu -and -not $hasDrivers) { break }
         $bootMounted = $false
         try {
-            Write-Host "    -> boot.wim [$idx]: $(if ($lcuSet) { 'SSU + LCU ' })$(if ($hasDrivers) { '+ драйвери' })..." -ForegroundColor Cyan
+            Write-Host "    -> boot.wim [$idx]: $(if ($bootLcu) { 'SSU + LCU ' })$(if ($hasDrivers) { '+ драйвери' })..." -ForegroundColor Cyan
             & dism.exe /Mount-Wim /WimFile:"$bootWim" /Index:$idx /MountDir:"$mountDir"
             if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати boot.wim індекс $idx" }
             $bootMounted = $true
-            if ($lcuSet) {
-                Add-Packages $mountDir $lcuSet.Ssu "boot.wim:$idx SSU"
-                Add-Packages $mountDir $lcuSet.Main "boot.wim:$idx LCU"
+            if ($bootLcu) {
+                Add-Packages $mountDir $bootLcu.Ssu "boot.wim:$idx SSU"
+                Add-Packages $mountDir $bootLcu.Main "boot.wim:$idx LCU"
             }
             if ($hasDrivers) {
                 & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
                 if ($LASTEXITCODE -ne 0) { throw "Помилка додавання драйверів у boot.wim індекс $idx" }
             }
-            if ($lcuSet) { & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase | Out-Null }
+            if ($bootLcu) { & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase | Out-Null }
             & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Commit
             if ($LASTEXITCODE -ne 0) { throw "Помилка збереження boot.wim індекс $idx" }
             $bootMounted = $false
@@ -290,7 +297,7 @@ if (Test-Path $bootWim) {
             if ($bootMounted) { Dismount-Safe $mountDir }
         }
     }
-    if ($lcuSet) {
+    if ($bootLcu) {
         Write-Host "    -> Стиснення оновленого boot.wim..." -ForegroundColor Gray
         $bootNew = Join-Path $workRoot "boot_new.wim"
         foreach ($idx in $bootIdx) {
@@ -355,7 +362,7 @@ try {
     if ((Test-Path -LiteralPath $winrePath) -and ($safeOsDuCab -or ($lcuSet -and $lcuSet.Ssu.Count -gt 0))) {
         Write-Host "    -> Оновлення середовища відновлення WinRE (SSU + Safe OS DU)..." -ForegroundColor Cyan
         $reWork  = Join-Path $workRoot "winre"
-        $reMount = Join-Path $WorkDir "mount_re"
+        $reMount = Join-Path $scratchRoot "mount_re"
         foreach ($d in @($reWork, $reMount)) {
             if (Test-Path $d) { Remove-Item -Path $d -Recurse -Force -ErrorAction SilentlyContinue }
             New-Item -ItemType Directory -Path $d -Force | Out-Null
@@ -394,15 +401,6 @@ try {
     if ($hasDrivers) {
         Write-Host "    -> Інтеграція драйверів ($detectedArch) у install.wim..." -ForegroundColor Cyan
         & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
-    }
-    if ($hasNetDrivers) {
-        Write-Host "    -> Інтеграція мережевих драйверів ($detectedArch) у install.wim..." -ForegroundColor Cyan
-        foreach ($pkg in Get-ChildItem -LiteralPath $netDriversDir -Directory) {
-            # One package at a time: a failing driver does not stop the rest
-            & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$($pkg.FullName)" /Recurse | Out-Null
-            if ($LASTEXITCODE -eq 0) { $integrated += "Мережевий драйвер: $((Get-ChildItem $pkg.FullName -Recurse -Filter *.inf | Select-Object -First 1).Name)" }
-            else { Write-Host "       [УВАГА] Не вдалося додати $($pkg.Name) (код $LASTEXITCODE)" -ForegroundColor Yellow }
-        }
     }
 
     # 5d. Offline registry tweaks (settings only, no components)
@@ -451,7 +449,7 @@ try {
 # 5f. Microsoft Defender update kit (Microsoft's script mounts install.wim itself)
 if ($defKit) {
     Write-Host "    -> Оновлення Microsoft Defender в install.wim (офіційний update kit)..." -ForegroundColor Cyan
-    $defMount = Join-Path $WorkDir "mount_def"
+    $defMount = Join-Path $scratchRoot "mount_def"
     if (Test-Path $defMount) { Remove-Item -Path $defMount -Recurse -Force -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Path $defMount -Force | Out-Null
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $defKit.Script -WorkingDirectory $defMount -Action AddUpdate -ImagePath $wimFile -ImageIndex 1 -Package $defKit.Cab
@@ -533,5 +531,5 @@ if (-not $KeepWork) {
     Write-Host "-> Очищення тимчасових тек work та mount..." -ForegroundColor Gray
     Remove-Item -Path $workRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $mountDir -Recurse -Force -ErrorAction SilentlyContinue
-    foreach ($extra in @("mount_re", "mount_def")) { Remove-Item -Path (Join-Path $WorkDir $extra) -Recurse -Force -ErrorAction SilentlyContinue }
+    foreach ($extra in @("mount_re", "mount_def")) { Remove-Item -Path (Join-Path $scratchRoot $extra) -Recurse -Force -ErrorAction SilentlyContinue }
 }

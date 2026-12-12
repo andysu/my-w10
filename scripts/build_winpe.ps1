@@ -4,16 +4,19 @@
     [Parameter(Mandatory = $true)]
     [string]$IsoPath,
     [ValidateSet("x86", "x64")]
-    [string]$TargetArch = "x64"
+    [string]$TargetArch = "x64",
+    [string]$ScratchDir      # put work_winpe\ and mount\ on this folder (use an SSD)
 )
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$workRoot   = Join-Path $WorkDir "work_winpe"
+$scratchRoot = if ([string]::IsNullOrWhiteSpace($ScratchDir)) { $WorkDir } else { $ScratchDir }
+if (-not (Test-Path $scratchRoot)) { New-Item -ItemType Directory -Path $scratchRoot -Force | Out-Null }
+$workRoot   = Join-Path $scratchRoot "work_winpe"
 $isoDir     = Join-Path $workRoot "ISO_Files"
-$mountDir   = Join-Path $WorkDir "mount"
+$mountDir   = Join-Path $scratchRoot "mount"
 $toolsDir   = Join-Path $WorkDir "tools"
 $outputDir  = Join-Path $WorkDir "output"
 $oscdimg    = Join-Path $toolsDir "oscdimg.exe"
@@ -53,14 +56,23 @@ if (-not (Test-Path $sevenZipExe) -or -not (Test-Path $sevenZipDll)) {
     }
 }
 
-# 2. Prepare work folders
-foreach ($dir in @($workRoot, $mountDir)) {
-    if (Test-Path $dir) {
-        & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Discard 2>&1 | Out-Null
-        Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+# Leftovers of an interrupted build: an image still mounted in a mount folder makes the next mount fail
+# (0xC1420114) and Remove-Item cannot delete it. Discard such mounts, clean up DISM, then verify the folders are gone.
+function Clear-StaleMounts([string[]]$Dirs) {
+    foreach ($d in $Dirs) {
+        if (Test-Path $d) { & dism.exe /English /Unmount-Wim /MountDir:"$d" /Discard 2>&1 | Out-Null }
     }
-    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    & dism.exe /English /Cleanup-Wim 2>&1 | Out-Null
+    foreach ($d in $Dirs) {
+        if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $d) {
+            throw "Тека $d досі зайнята (змонтований образ або відкриті файли). Закрийте Провідник/антивірус у цій теці або перезавантажте ПК і повторіть."
+        }
+    }
 }
+# 2. Prepare work folders
+Clear-StaleMounts @($mountDir, $workRoot)
+foreach ($dir in @($workRoot, $mountDir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 New-Item -ItemType Directory -Path $isoDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $isoDir "sources") -Force | Out-Null
 

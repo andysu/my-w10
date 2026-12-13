@@ -95,9 +95,8 @@ function Get-PeMachine([string]$Path) {
 $wnsRoot = Join-Path $toolsDir "winntsetup"
 $wnsExe = $null
 if (Test-Path $wnsRoot) {
-    $wnsArchive = Get-ChildItem -Path $wnsRoot -File | Where-Object { $_.Extension -in ".zip", ".7z", ".rar" } |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($wnsArchive) {
+    # The author publishes one archive per architecture (WinNTSetup_v542_x86.rar, _x64.rar, ...): unpack each once
+    foreach ($wnsArchive in (Get-ChildItem -Path $wnsRoot -File | Where-Object { $_.Extension -in ".zip", ".7z", ".rar" })) {
         $wnsUnpacked = Join-Path $wnsRoot ("_" + $wnsArchive.BaseName)
         if (-not (Test-Path $wnsUnpacked)) {
             Write-Host "    -> Unpacking $($wnsArchive.Name)..." -ForegroundColor Cyan
@@ -106,7 +105,8 @@ if (Test-Path $wnsRoot) {
         }
     }
     $wnsExe = Get-ChildItem -Path $wnsRoot -Recurse -File -Filter "WinNTSetup*.exe" -ErrorAction SilentlyContinue |
-        Where-Object { (Get-PeMachine $_.FullName) -eq $TargetArch } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        Where-Object { (Get-PeMachine $_.FullName) -eq $TargetArch } |
+        Sort-Object @{ e = { try { [version](($_.VersionInfo.FileVersion -replace '[^\d\.].*$', '').Trim('.')) } catch { [version]"0.0" } } }, LastWriteTime -Descending | Select-Object -First 1
     if (-not $wnsExe) {
         Write-Host "    [WARNING] tools\winntsetup has no $TargetArch WinNTSetup*.exe: WinNTSetup is not added." -ForegroundColor Yellow
     } else {

@@ -382,8 +382,15 @@ if ($buildMode -in @("1", "3")) {
 if ($buildMode -in @("2", "3")) {
     Write-Host ""
     Write-Host "[WinPE] Збирання компактного WinPE ISO ($targetArch)..." -ForegroundColor Cyan
+    Write-Host "  Завантажувач UEFI для Secure Boot:" -ForegroundColor White
+    Write-Host "  [1] Стандартний, підпис 2011 (за замовчуванням: старі та більшість нових ПК)" -ForegroundColor Green
+    Write-Host "  [2] Підпис 2023: для ПК, де завантажувач 2011 відкликано або довіряють лише сертифікату 2023." -ForegroundColor Cyan
+    Write-Host "      Додає LCU у WinPE (довше). З увімкненим Secure Boot НЕ стартує на ПК без сертифіката 2023." -ForegroundColor DarkGray
+    $sbChoice = (Read-Host "Ваш вибір (1/2, Enter = 1)").Trim()
+    $peArgs = $scratchArgs.Clone()
+    if ($sbChoice -eq "2") { $peArgs["SecureBoot2023"] = $true }
     if (Test-Path $winpeScript) {
-        & $winpeScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch @scratchArgs
+        & $winpeScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch @peArgs
     } else {
         Write-Host "    [ПОМИЛКА] Скрипт build_winpe.ps1 не знайдено!" -ForegroundColor Red
     }

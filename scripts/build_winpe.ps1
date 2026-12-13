@@ -5,7 +5,8 @@
     [string]$IsoPath,
     [ValidateSet("x86", "x64")]
     [string]$TargetArch = "x64",
-    [string]$ScratchDir      # put work_winpe\ and mount\ on this folder (use an SSD)
+    [string]$ScratchDir,     # put work_winpe\ and mount\ on this folder (use an SSD)
+    [switch]$SecureBoot2023  # UEFI boot manager signed with "Windows UEFI CA 2023" (adds SSU + LCU to WinPE)
 )
 
 $ErrorActionPreference = "Stop"
@@ -134,6 +135,73 @@ try {
     }
 
     $peSys32 = Join-Path $mountDir "Windows\System32"
+
+    # Secure Boot 2023: on PCs where the 2011 boot manager is revoked (BlackLotus mitigation, DBX) or the firmware
+    # trusts only "Windows UEFI CA 2023", the stock LTSC 2021 boot manager does not start. The LCU brings the
+    # 2023-signed boot files into Windows\Boot\EFI_EX, Fonts_EX and DVD_EX; they replace the UEFI files of the ISO.
+    # Such media does NOT boot with Secure Boot on PCs whose firmware has no 2023 certificate yet.
+    $efisysEx = $null
+    if ($SecureBoot2023) {
+        $exBootMgfw = Join-Path $mountDir "Windows\Boot\EFI_EX\bootmgfw_EX.efi"
+        if (-not (Test-Path $exBootMgfw)) {
+            Write-Host "    -> Secure Boot 2023: додавання SSU + LCU у WinPE..." -ForegroundColor Cyan
+            $updatesArchDir = Join-Path $WorkDir "updates\$TargetArch"
+            $fetchScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
+            if (Test-Path $fetchScript) { & $fetchScript -TargetDir $updatesArchDir -Arch $TargetArch -WindowsVersion "21H2" }
+            # newest LCU of this architecture (not .NET), as in build_pipeline.ps1
+            $lcu = @(Get-ChildItem -Path $updatesArchDir -Filter "*.msu" -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match "(?i)-$TargetArch(?:[-_.])" -and $_.Name -notmatch '(?i)-ndp\d*|-kb5011048-' } |
+                Sort-Object { if ($_.Name -match '(?i)-kb(\d+)') { [int64]$matches[1] } else { [int64]0 } } -Descending |
+                Select-Object -First 1)
+            if ($lcu.Count -eq 0) { throw "Secure Boot 2023: немає LCU (.msu) для $TargetArch у $updatesArchDir." }
+            $sig = Get-AuthenticodeSignature -LiteralPath $lcu[0].FullName
+            if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+                throw "Підпис $($lcu[0].Name) недійсний або не від Microsoft."
+            }
+            $pkgDir = Join-Path $workRoot "pkgs"
+            New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
+            Write-Host "       Розпакування $($lcu[0].Name)..." -ForegroundColor Gray
+            & expand.exe -f:* $lcu[0].FullName $pkgDir | Out-Null
+            $cabs = @(Get-ChildItem -Path $pkgDir -Filter "*.cab" | Where-Object { $_.Name -notmatch '^WSUSSCAN' })
+            $ordered = @($cabs | Where-Object { $_.Name -match '^SSU-' }) + @($cabs | Where-Object { $_.Name -notmatch '^SSU-' })
+            if ($ordered.Count -eq 0) { throw "У $($lcu[0].Name) не знайдено .cab-пакетів." }
+            foreach ($c in $ordered) {
+                Write-Host "       [WinPE] $($c.Name)..." -ForegroundColor Yellow
+                & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($c.FullName)"
+                if ($LASTEXITCODE -notin @(0, 3010)) { throw "Помилка встановлення $($c.Name) у WinPE (код $LASTEXITCODE)" }
+            }
+            & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase | Out-Null
+            Remove-Item -Path $pkgDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (-not (Test-Path $exBootMgfw)) { throw "Secure Boot 2023: після LCU у WinPE немає Windows\Boot\EFI_EX\bootmgfw_EX.efi (потрібне LCU не старіше 2024 року)." }
+
+        # UEFI boot manager of the ISO: efi\boot\boot<arch>.efi (and bootmgr.efi in the root)
+        $efiBootDir = Join-Path $isoDir "efi\boot"
+        $efiLoaders = @(Get-ChildItem -Path $efiBootDir -Filter "boot*.efi" -ErrorAction SilentlyContinue)
+        if ($efiLoaders.Count -eq 0) { throw "У ISO немає efi\boot\boot*.efi." }
+        foreach ($l in $efiLoaders) { Copy-Item -Path $exBootMgfw -Destination $l.FullName -Force }
+        $exBootMgr = Join-Path $mountDir "Windows\Boot\EFI_EX\bootmgr_EX.efi"
+        if ((Test-Path (Join-Path $isoDir "bootmgr.efi")) -and (Test-Path $exBootMgr)) {
+            Copy-Item -Path $exBootMgr -Destination (Join-Path $isoDir "bootmgr.efi") -Force
+        }
+        $fontsEx = Join-Path $mountDir "Windows\Boot\Fonts_EX"
+        $isoFonts = Join-Path $isoDir "efi\microsoft\boot\fonts"
+        if (Test-Path $fontsEx) {
+            New-Item -ItemType Directory -Path $isoFonts -Force | Out-Null
+            Get-ChildItem -Path $fontsEx -Filter "*_EX.ttf" | ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination (Join-Path $isoFonts ($_.Name -replace '_EX\.ttf$', '.ttf')) -Force
+            }
+        }
+        $efisysSrc = Join-Path $mountDir "Windows\Boot\DVD_EX\EFI\en-US\efisys_EX.bin"
+        if (-not (Test-Path $efisysSrc)) { throw "Secure Boot 2023: у WinPE немає Windows\Boot\DVD_EX\EFI\en-US\efisys_EX.bin." }
+        $efisysEx = Join-Path $workRoot "efisys_EX.bin"
+        Copy-Item -Path $efisysSrc -Destination $efisysEx -Force
+        # the wizard uses the 2023 boot files for the disks it makes bootable
+        [System.IO.File]::WriteAllText((Join-Path $peSys32 "my-w10-boot2023.flag"), "1", [System.Text.Encoding]::ASCII)
+        $issuer = (Get-AuthenticodeSignature -LiteralPath $exBootMgfw).SignerCertificate.Issuer
+        Write-Host "    [OK] Secure Boot 2023: завантажувач UEFI замінено (видавець підпису: $issuer)." -ForegroundColor Green
+    }
+
     Copy-Item -Path $sevenZipExe -Destination (Join-Path $peSys32 "7z.exe") -Force
     Copy-Item -Path $sevenZipDll -Destination (Join-Path $peSys32 "7z.dll") -Force
     # bootsect.exe is needed for Legacy (MBR) installs. Many boot.wim images already have it in System32 (owned by
@@ -154,10 +222,26 @@ try {
 setlocal EnableDelayedExpansion
 title my-w10 WinPE Installer ^& Recovery
 
+rem How this PC booted WinPE: PEFirmwareType 0x1 = Legacy BIOS, 0x2 = UEFI
+wpeutil UpdateBootInfo >nul 2>&1
+set "FW=BIOS"
+for /f "tokens=3" %%A in ('reg query HKLM\System\CurrentControlSet\Control /v PEFirmwareType 2^>nul ^| find /i "PEFirmwareType"') do if "%%A"=="0x2" set "FW=UEFI"
+rem Drive WinPE was loaded from (its disk must not be erased)
+set "BOOTSRC="
+for /f "tokens=3" %%A in ('reg query HKLM\System\CurrentControlSet\Control /v PEBootRamdiskSourceDrive 2^>nul ^| find /i "PEBootRamdiskSourceDrive"') do set "BOOTSRC=%%A"
+if defined BOOTSRC set "BOOTSRC=%BOOTSRC:~0,1%"
+rem Built with -SecureBoot2023: disks made bootable here get the 2023-signed boot manager
+set "BOOT2023=0"
+if exist "%SystemRoot%\System32\my-w10-boot2023.flag" set "BOOT2023=1"
+set "EFIARCH=x64"
+if /i "%PROCESSOR_ARCHITECTURE%"=="x86" set "EFIARCH=ia32"
+
 :MAIN_MENU
 cls
 echo ========================================================================
 echo                  my-w10 WinPE: ISO Installer ^& Tools
+echo ========================================================================
+echo   This PC booted in %FW% mode.   Secure Boot 2023 boot files: %BOOT2023%
 echo ========================================================================
 echo.
 echo Scanning drives for .iso images...
@@ -234,28 +318,64 @@ if "%ISO_PATH%"=="" (
 :SELECT_DISK
 cls
 echo Selected ISO: "%ISO_PATH%"
+echo This PC booted in %FW% mode.
+call :FIND_PROTECTED
 echo.
-echo Available physical disks:
+echo Disks and volumes:
 echo ------------------------------------------------------------------------
-echo list disk | diskpart
+> "%TEMP%\dl.txt" echo list disk
+>> "%TEMP%\dl.txt" echo list volume
+diskpart /s "%TEMP%\dl.txt"
 echo ------------------------------------------------------------------------
+if defined PROT_ISO echo   Disk %PROT_ISO% holds the ISO file - it cannot be selected.
+if defined PROT_BOOT echo   Disk %PROT_BOOT% is the WinPE boot media - it cannot be selected.
 echo.
 set "DISK_NUM="
 set /p "DISK_NUM=Enter target Disk number (e.g. 0) or B to go back: "
 if /i "%DISK_NUM%"=="B" goto MAIN_MENU
 if "%DISK_NUM%"=="" goto SELECT_DISK
+set "NONNUM="
+for /f "delims=0123456789" %%A in ("%DISK_NUM%") do set "NONNUM=1"
+if defined NONNUM goto SELECT_DISK
+if "%DISK_NUM%"=="%PROT_ISO%" (
+    echo [BLOCKED] Disk %DISK_NUM% holds the selected ISO file. Put the ISO on another disk.
+    pause
+    goto SELECT_DISK
+)
+if "%DISK_NUM%"=="%PROT_BOOT%" (
+    echo [BLOCKED] Disk %DISK_NUM% is the media WinPE was booted from.
+    pause
+    goto SELECT_DISK
+)
 
+set "REC=2"
+if "%FW%"=="UEFI" set "REC=1"
 echo.
 echo Select installation mode for Disk %DISK_NUM%:
-echo   [1] Direct Install - UEFI (GPT)   [Recommended for x64]
-echo   [2] Direct Install - Legacy (MBR) [Recommended for x86 / old PCs]
-echo   [3] Copy ISO to temp 6GB partition on Disk %DISK_NUM% (Setup from HDD)
+echo   [1] Direct install - UEFI (GPT)
+echo   [2] Direct install - Legacy BIOS (MBR)
+echo   [3] Copy ISO to a 6GB "WinSetup" partition on Disk %DISK_NUM% and boot
+echo       Windows Setup from it (%FW% layout, like this PC booted)
 echo   [B] Back
 echo.
 set "MODE="
-set /p "MODE=Choose mode (1/2/3/B): "
+set /p "MODE=Choose mode (1/2/3/B, Enter = %REC%): "
+if "%MODE%"=="" set "MODE=%REC%"
 if /i "%MODE%"=="B" goto MAIN_MENU
 if not "%MODE%"=="1" if not "%MODE%"=="2" if not "%MODE%"=="3" goto SELECT_DISK
+
+set "MISMATCH="
+if "%MODE%"=="1" if "%FW%"=="BIOS" set "MISMATCH=UEFI"
+if "%MODE%"=="2" if "%FW%"=="UEFI" set "MISMATCH=Legacy BIOS"
+if defined MISMATCH (
+    echo.
+    echo [WARNING] This PC booted WinPE in %FW% mode, but you chose a %MISMATCH% install.
+    echo           The disk will boot only after switching the firmware to %MISMATCH% mode
+    echo           or in another PC that boots in %MISMATCH% mode.
+    set "GO="
+    set /p "GO=Continue anyway? (Y/N): "
+    if /i not "!GO!"=="Y" goto SELECT_DISK
+)
 
 echo.
 echo [WARNING] ALL DATA ON DISK %DISK_NUM% WILL BE ERASED!
@@ -322,7 +442,7 @@ echo [1/4] Partitioning Disk %DISK_NUM% as GPT (UEFI)...
     echo select disk %DISK_NUM%
     echo clean
     echo convert gpt
-    echo create partition efi size=100
+    echo create partition efi size=260
     echo format quick fs=fat32 label="System"
     echo assign letter=S
     echo create partition msr size=16
@@ -347,6 +467,7 @@ if errorlevel 1 (
     pause
     goto MAIN_MENU
 )
+if "%BOOT2023%"=="1" call :USE_EX_BOOT "W:\Windows"
 goto INSTALL_DONE
 
 :INSTALL_MBR
@@ -387,19 +508,42 @@ if errorlevel 1 (
 goto INSTALL_DONE
 
 :COPY_ISO_DISK
+rem Layout follows how this PC booted: Windows Setup in UEFI mode installs only to GPT, in BIOS mode only to MBR.
+rem S: = small system partition (boot manager + BCD; Windows Setup reuses it, so it stays),
+rem T: = "WinSetup" with the whole ISO (NTFS: no 4 GB limit for install.wim/esd; can be deleted after setup),
+rem rest = "Windows". The BCD on S: boots T:\sources\boot.wim from a ramdisk, i.e. normal Windows Setup.
 echo.
-echo [1/3] Partitioning Disk %DISK_NUM%: 6GB Setup partition + Windows partition...
-rem DiskPart cannot shrink a partition that is not formatted yet, so both partitions are created with their final sizes.
-> "%TEMP%\dp.txt" (
-    echo select disk %DISK_NUM%
-    echo clean
-    echo convert mbr
-    echo create partition primary size=6144
-    echo format quick fs=ntfs label="WinSetup"
-    echo active
-    echo assign letter=T
-    echo create partition primary
-    echo format quick fs=ntfs label="Windows"
+echo [1/4] Partitioning Disk %DISK_NUM% (%FW%): System + 6GB WinSetup + Windows...
+if "%FW%"=="UEFI" (
+    > "%TEMP%\dp.txt" (
+        echo select disk %DISK_NUM%
+        echo clean
+        echo convert gpt
+        echo create partition efi size=260
+        echo format quick fs=fat32 label="System"
+        echo assign letter=S
+        echo create partition msr size=16
+        echo create partition primary size=6144
+        echo format quick fs=ntfs label="WinSetup"
+        echo assign letter=T
+        echo create partition primary
+        echo format quick fs=ntfs label="Windows"
+    )
+) else (
+    > "%TEMP%\dp.txt" (
+        echo select disk %DISK_NUM%
+        echo clean
+        echo convert mbr
+        echo create partition primary size=500
+        echo format quick fs=ntfs label="System"
+        echo active
+        echo assign letter=S
+        echo create partition primary size=6144
+        echo format quick fs=ntfs label="WinSetup"
+        echo assign letter=T
+        echo create partition primary
+        echo format quick fs=ntfs label="Windows"
+    )
 )
 diskpart /s "%TEMP%\dp.txt"
 if errorlevel 1 (
@@ -408,29 +552,142 @@ if errorlevel 1 (
     goto MAIN_MENU
 )
 echo.
-echo [2/3] Extracting full ISO to T:\...
+echo [2/4] Extracting full ISO to T:\...
 7z.exe x "%ISO_PATH%" -o"T:\" -y
 if errorlevel 1 (
     echo [ERROR] Extraction failed!
     pause
     goto MAIN_MENU
 )
-echo.
-echo [3/3] Making T:\ bootable (MBR)...
-bootsect.exe /nt60 T: /mbr
-if errorlevel 1 (
-    echo [ERROR] bootsect failed: T:\ is not bootable.
+if not exist "T:\sources\boot.wim" (
+    echo [ERROR] T:\sources\boot.wim not found: this ISO cannot start Windows Setup.
     pause
     goto MAIN_MENU
 )
 echo.
+echo [3/4] Copying the boot manager to S:\ (%FW%)...
+if "%FW%"=="UEFI" goto SETUP_BOOT_UEFI
+
+copy /y "T:\bootmgr" "S:\bootmgr" >nul
+if errorlevel 1 copy /y "%SystemRoot%\Boot\PCAT\bootmgr" "S:\bootmgr" >nul
+xcopy "T:\boot\*" "S:\Boot\" /E /H /Y /I >nul
+call :MAKE_SETUP_BCD "S:\Boot\BCD" "\windows\system32\boot\winload.exe"
+if errorlevel 1 goto SETUP_BCD_FAIL
+bootsect.exe /nt60 S: /mbr
+if errorlevel 1 (
+    echo [ERROR] bootsect failed: the disk is not bootable.
+    pause
+    goto MAIN_MENU
+)
+goto SETUP_DONE
+
+:SETUP_BOOT_UEFI
+xcopy "T:\efi\microsoft\boot\*" "S:\EFI\Microsoft\Boot\" /E /H /Y /I >nul
+mkdir "S:\EFI\Boot" >nul 2>&1
+rem The boot manager that started this WinPE is trusted by this PC's Secure Boot; take it from WinPE, else from the ISO.
+set "BMSRC=%SystemRoot%\Boot\EFI\bootmgfw.efi"
+if "%BOOT2023%"=="1" if exist "%SystemRoot%\Boot\EFI_EX\bootmgfw_EX.efi" set "BMSRC=%SystemRoot%\Boot\EFI_EX\bootmgfw_EX.efi"
+if not exist "%BMSRC%" set "BMSRC=T:\efi\boot\boot%EFIARCH%.efi"
+copy /y "%BMSRC%" "S:\EFI\Microsoft\Boot\bootmgfw.efi" >nul
+copy /y "%BMSRC%" "S:\EFI\Boot\boot%EFIARCH%.efi" >nul
+if not exist "S:\EFI\Boot\boot%EFIARCH%.efi" (
+    echo [ERROR] No UEFI boot manager found.
+    pause
+    goto MAIN_MENU
+)
+if "%BOOT2023%"=="1" call :COPY_EX_FONTS "%SystemRoot%"
+call :MAKE_SETUP_BCD "S:\EFI\Microsoft\Boot\BCD" "\windows\system32\boot\winload.efi"
+if errorlevel 1 goto SETUP_BCD_FAIL
+
+:SETUP_DONE
+echo.
+echo [4/4] Done.
 echo ========================================================================
-echo   DONE! Remove USB drive and reboot to start Windows Setup from HDD!
-echo   In Setup, install Windows to the "Windows" partition; the 6GB
-echo   "WinSetup" partition can be deleted afterwards.
+echo   Remove the USB drive and reboot. Boot from Disk %DISK_NUM%
+echo   (in UEFI mode pick the disk itself or "UEFI: ..." in the boot menu):
+echo   Windows Setup starts from the "WinSetup" partition.
+echo   In Setup, install Windows to the "Windows" partition.
+echo   Afterwards the "WinSetup" partition can be deleted and the
+echo   "my-w10 Windows Setup" entry removed with msconfig, Boot tab.
 echo ========================================================================
 pause
 goto MAIN_MENU
+
+:SETUP_BCD_FAIL
+echo [ERROR] Could not create the BCD store for Windows Setup.
+pause
+goto MAIN_MENU
+
+:MAKE_SETUP_BCD
+rem %1 = BCD store to create, %2 = winload path inside boot.wim. No ( ) blocks: see :DETECT_WIM.
+set "STORE=%~1"
+del /f /q /a "%STORE%" >nul 2>&1
+del /f /q /a "%STORE%.LOG*" >nul 2>&1
+bcdedit /createstore "%STORE%" >nul
+if errorlevel 1 exit /b 1
+bcdedit /store "%STORE%" /create {bootmgr} /d "Windows Boot Manager" >nul
+bcdedit /store "%STORE%" /set {bootmgr} device partition=S: >nul
+if "%FW%"=="UEFI" bcdedit /store "%STORE%" /set {bootmgr} path \EFI\Microsoft\Boot\bootmgfw.efi >nul
+bcdedit /store "%STORE%" /set {bootmgr} timeout 5 >nul
+bcdedit /store "%STORE%" /create {ramdiskoptions} /d "Ramdisk options" >nul
+bcdedit /store "%STORE%" /set {ramdiskoptions} ramdisksdidevice partition=T: >nul
+bcdedit /store "%STORE%" /set {ramdiskoptions} ramdisksdipath \boot\boot.sdi >nul
+set "GUID="
+for /f "tokens=2 delims={}" %%G in ('bcdedit /store "%STORE%" /create /d "my-w10 Windows Setup" /application osloader') do set "GUID={%%G}"
+if not defined GUID exit /b 1
+bcdedit /store "%STORE%" /set %GUID% device ramdisk=[T:]\sources\boot.wim,{ramdiskoptions} >nul
+bcdedit /store "%STORE%" /set %GUID% osdevice ramdisk=[T:]\sources\boot.wim,{ramdiskoptions} >nul
+bcdedit /store "%STORE%" /set %GUID% path %~2 >nul
+bcdedit /store "%STORE%" /set %GUID% systemroot \windows >nul
+bcdedit /store "%STORE%" /set %GUID% winpe yes >nul
+bcdedit /store "%STORE%" /set %GUID% detecthal yes >nul
+bcdedit /store "%STORE%" /displayorder %GUID% /addlast >nul
+bcdedit /store "%STORE%" /default %GUID% >nul
+if errorlevel 1 exit /b 1
+exit /b 0
+
+:USE_EX_BOOT
+rem %1 = installed Windows folder. Replaces the UEFI boot manager on S: with the 2023-signed one (bcdboot /bootex).
+if not exist "%~1\Boot\EFI_EX\bootmgfw_EX.efi" (
+    echo [WARNING] %~1\Boot\EFI_EX not found: the disk keeps the 2011-signed boot manager.
+    pause
+    exit /b 0
+)
+copy /y "%~1\Boot\EFI_EX\bootmgfw_EX.efi" "S:\EFI\Microsoft\Boot\bootmgfw.efi" >nul
+copy /y "%~1\Boot\EFI_EX\bootmgfw_EX.efi" "S:\EFI\Boot\boot%EFIARCH%.efi" >nul
+call :COPY_EX_FONTS "%~1"
+echo   2023-signed boot manager installed.
+exit /b 0
+
+:COPY_EX_FONTS
+rem %1 = Windows folder with Boot\Fonts_EX; the files lose the _EX suffix on S:
+if not exist "%~1\Boot\Fonts_EX\" exit /b 0
+mkdir "S:\EFI\Microsoft\Boot\Fonts" >nul 2>&1
+for %%F in ("%~1\Boot\Fonts_EX\*_EX.ttf") do (
+    set "FN=%%~nF"
+    copy /y "%%~fF" "S:\EFI\Microsoft\Boot\Fonts\!FN:~0,-3!.ttf" >nul
+)
+exit /b 0
+
+:FIND_PROTECTED
+rem Disks holding the selected ISO and the WinPE boot media. No ( ) blocks: %DOL% changes in :DISK_OF.
+set "PROT_ISO="
+set "PROT_BOOT="
+call :DISK_OF %ISO_PATH:~0,1%
+set "PROT_ISO=%DOL%"
+if not defined BOOTSRC exit /b 0
+if /i "%BOOTSRC%"=="X" exit /b 0
+call :DISK_OF %BOOTSRC%
+set "PROT_BOOT=%DOL%"
+exit /b 0
+
+:DISK_OF
+rem %1 = drive letter -> DOL = disk number. "detail volume" marks the volume's disk with "*" (any language).
+set "DOL="
+> "%TEMP%\dv.txt" echo select volume %1
+>> "%TEMP%\dv.txt" echo detail volume
+for /f "tokens=1,3" %%A in ('diskpart /s "%TEMP%\dv.txt" ^| findstr /b /l /c:"*"') do if "%%A"=="*" set "DOL=%%B"
+exit /b 0
 
 :INSTALL_DONE
 echo.
@@ -443,7 +700,8 @@ wpeutil reboot
 goto MAIN_MENU
 '@
 
-    [System.IO.File]::WriteAllText((Join-Path $peSys32 "winpe_menu.cmd"), $menuCmd, [System.Text.Encoding]::ASCII)
+    # cmd.exe needs CRLF: with LF only (script fetched by irm) goto/call can miss labels
+    [System.IO.File]::WriteAllText((Join-Path $peSys32 "winpe_menu.cmd"), ($menuCmd -replace "`r?`n", "`r`n"), [System.Text.Encoding]::ASCII)
 
     $startnetPath = Join-Path $peSys32 "startnet.cmd"
     $startnetContent = @(
@@ -463,11 +721,20 @@ goto MAIN_MENU
     }
 }
 
+if ($SecureBoot2023) {
+    # after the LCU the WIM keeps superseded data: export it again to shrink it
+    Write-Host "    -> Стиснення оновленого boot.wim..." -ForegroundColor Gray
+    $bootNew = Join-Path $workRoot "boot_new.wim"
+    & dism.exe /Export-Image /SourceImageFile:"$dstBootWim" /SourceIndex:1 /DestinationImageFile:"$bootNew" /Compress:max | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Помилка експорту boot.wim" }
+    Move-Item -LiteralPath $bootNew -Destination $dstBootWim -Force
+}
+
 # 5. Build the compact bootable WinPE ISO
 $stamp = (Get-Date).ToString("yyyy-MM")
 $outIso = Join-Path $outputDir "WinPE_${TargetArch}_${stamp}.iso"
 $etfsboot = Join-Path $isoDir "boot\etfsboot.com"
-$efisys   = Join-Path $isoDir "efi\microsoft\boot\efisys.bin"
+$efisys   = if ($efisysEx) { $efisysEx } else { Join-Path $isoDir "efi\microsoft\boot\efisys.bin" }
 
 if (-not (Test-Path $etfsboot)) { throw "Не знайдено завантажувач BIOS: $etfsboot" }
 if (-not (Test-Path $efisys)) { throw "Не знайдено завантажувач UEFI: $efisys" }

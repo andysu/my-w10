@@ -126,10 +126,18 @@ The project targets the Ukrainian (`uk-ua`) edition. For other languages see [Bu
    - *(Note: a 64-bit UEFI cannot start the `x86` image; boot the stick in Legacy mode for it.)*
 
 ### Alternative: compact WinPE (`scripts\build_winpe.ps1`)
-If the `Win10_...iso` does not start in Ventoy's `Normal mode` on the target PC, choose mode `[2]` or `[3]` in `start.ps1` to build `output\WinPE_<arch>_<YYYY-MM>.iso` (~300–380 MB, no Windows ADK needed):
+If the `Win10_...iso` does not start in Ventoy's `Normal mode` on the target PC, choose mode `[2]` or `[3]` in `start.ps1` to build `output\WinPE_<arch>_<YYYY-MM>.iso` (~300–380 MB, no Windows ADK needed). One WinPE is built per run, for the architecture of the chosen ISO: build from an `x64` ISO for 64-bit UEFI PCs and from an `x86` ISO for old 32-bit PCs.
 - based on the clean `boot.wim` (index 1) of the source ISO, with `drivers\<arch>\`, `7z.exe` / `7z.dll`, `diskpart`, `dism`, `bcdboot`, `bootsect` and the auto-started `winpe_menu.cmd` wizard;
+- **Secure Boot.** `start.ps1` asks which UEFI boot manager to put on the WinPE ISO:
+  - `[1]` the stock one signed with the 2011 certificate (default): old PCs and most new ones;
+  - `[2]` signed with the 2023 certificate (`build_winpe.ps1 -SecureBoot2023`): for PCs where the 2011 boot manager is revoked (BlackLotus mitigation) or whose firmware trusts only *Windows UEFI CA 2023*. The builder adds the newest SSU + LCU from `updates\<arch>\` to WinPE and takes `bootmgfw_EX.efi`, the `_EX` fonts and `efisys_EX.bin` from it. With Secure Boot on, such media does **not** start on PCs without the 2023 certificate. The wizard then also puts the 2023 boot manager on the disks it makes bootable.
+- the wizard reads how the PC booted WinPE (`PEFirmwareType`: UEFI or Legacy BIOS), shows it in the header and offers the matching mode by default; a mode that does not match asks for confirmation;
+- the disk with the chosen `.iso` and the disk WinPE was booted from cannot be selected as the target;
 - finds `*.iso` files on the Ventoy stick and offers:
-  1. **Direct Install - UEFI (GPT):** GPT layout, extracts `install.esd`/`install.wim` + `$OEM$` + drivers, `DISM /Apply-Image`, writes the UEFI boot loader;
-  2. **Direct Install - Legacy (MBR):** MBR layout, `DISM /Apply-Image` + `$OEM$` + drivers, writes the BIOS boot loader (`bcdboot` + `bootsect`);
-  3. **Copy ISO to temp 6GB partition:** creates a temporary active partition and unpacks the whole `.iso` to it, to run the native `setup.exe` without the stick;
+  1. **Direct install - UEFI (GPT):** EFI (260 MB, also fits 4K-sector disks) + MSR + Windows, extracts `install.esd`/`install.wim` + `$OEM$` + drivers, `DISM /Apply-Image`, writes the UEFI boot loader;
+  2. **Direct install - Legacy BIOS (MBR):** MBR layout, `DISM /Apply-Image` + `$OEM$` + drivers, writes the BIOS boot loader (`bcdboot` + `bootsect`);
+  3. **Windows Setup from the disk** (layout follows how the PC booted, because Windows Setup installs only to GPT in UEFI mode and only to MBR in BIOS mode):
+     - UEFI: `GPT` = EFI 260 MB + MSR + `WinSetup` 6 GB (NTFS) + `Windows`;
+     - BIOS: `MBR` = active `System` 500 MB + `WinSetup` 6 GB (NTFS) + `Windows`;
+     - the whole `.iso` is unpacked to `WinSetup` (NTFS, so `install.wim`/`install.esd` over 4 GB is fine), the boot manager goes to the system partition (taken from WinPE itself, so Secure Boot trusts it), and a BCD entry *my-w10 Windows Setup* boots `WinSetup\sources\boot.wim` from a ramdisk. After a reboot the normal Windows Setup starts from the disk; install Windows to the `Windows` partition. Setup reuses the system partition, so afterwards `WinSetup` can be deleted and the entry removed in `msconfig` → *Boot*;
   4. **Command Prompt (`cmd.exe`):** manual diagnostics and repair.

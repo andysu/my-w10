@@ -94,3 +94,7 @@ Adding a second language *next to* Ukrainian (two editions from one repository) 
 - [docs/LTSC_BUILD_GUIDE.md](docs/LTSC_BUILD_GUIDE.md) — architecture, the build step by step, drivers, Ventoy and every optimization.
 - [docs/RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md) — what is implemented for a modern, fast and lean system, and how to make the ISO smaller.
 - [TODO.md](TODO.md) — open items.
+
+## License
+
+The scripts and documentation are released into the **public domain** ([The Unlicense](LICENSE)): use, copy, change, sell or embed them in anything, no conditions and no attribution needed. Third-party files kept here (the Intel drivers in `drivers/`, `tools/oscdimg.exe`) and the programs a build downloads (7-Zip, Explorer++, WinNTSetup, Windows updates, Office, ...) stay under their own owners' licences.

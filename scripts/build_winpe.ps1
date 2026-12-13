@@ -129,6 +129,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Could not mount boot.wim" }
     $mounted = $true
 
+    # Index 1 of setup's boot.wim is configured for the upgrade scenario: SYSTEMROOT X:\$windows.~bt\Windows.
+    # Booted on its own it stops with "the actual SYSTEMROOT directory (X:\windows) is different from the configured one".
+    & dism.exe /Image:"$mountDir" /Set-TargetPath:X:\
+    if ($LASTEXITCODE -ne 0) { throw "Could not set the WinPE target path to X:\ (code $LASTEXITCODE)" }
+
     if ($hasDrivers) {
         Write-Host "    -> Integrating drivers ($TargetArch)..." -ForegroundColor Cyan
         & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse

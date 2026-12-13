@@ -51,7 +51,7 @@ function Dismount-StaleHives([string[]]$Dirs) {
     if (-not $hives) { return }
     foreach ($h in $hives.PSObject.Properties) {
         if ($h.Name -notlike '\REGISTRY\*') { continue }
-        $file = [string]$h.Value
+        $file = ([string]$h.Value).Trim([char]0, [char]32)   # hivelist values end with a NUL character
         $hit = $false
         foreach ($d in $Dirs) {
             if (-not $d -or $d.Length -lt 4) { continue }
@@ -62,7 +62,7 @@ function Dismount-StaleHives([string[]]$Dirs) {
         }
         if (-not $hit) { continue }
         $key = $h.Name -replace '^\\REGISTRY\\MACHINE\\', 'HKLM\' -replace '^\\REGISTRY\\USER\\', 'HKU\'
-        Write-Host "    -> Unloading leftover registry hive $([System.IO.Path]::GetFileName($file.Trim()))..." -ForegroundColor Yellow
+        Write-Host "    -> Unloading leftover registry hive $(($file -split '\\')[-1])..." -ForegroundColor Yellow
         [GC]::Collect(); [GC]::WaitForPendingFinalizers()
         & reg.exe unload "$key" 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-Host "       [WARNING] Could not unload $key (code $LASTEXITCODE)." -ForegroundColor Yellow }

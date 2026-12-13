@@ -100,10 +100,11 @@ try {
         }
     }
 
-    # Export ONLY index 1 (Microsoft Windows PE) for the smallest size
+    # Export ONLY index 1 (Microsoft Windows PE) for the smallest size. /Bootable is required: the boot manager
+    # starts the image marked as the WIM boot index; index 1 of setup's boot.wim is not marked (Setup, index 2, is), so the exported WIM would have none and WinPE would not boot.
     $dstBootWim = Join-Path $isoDir "sources\boot.wim"
     Write-Host "    -> Exporting clean WinPE (index 1) to boot.wim..." -ForegroundColor Cyan
-    & dism.exe /Export-Image /SourceImageFile:"$srcBootWim" /SourceIndex:1 /DestinationImageFile:"$dstBootWim" /Compress:max
+    & dism.exe /Export-Image /SourceImageFile:"$srcBootWim" /SourceIndex:1 /DestinationImageFile:"$dstBootWim" /Compress:max /Bootable
     if ($LASTEXITCODE -ne 0) { throw "Export of boot.wim index 1 failed" }
 } finally {
     Dismount-DiskImage -ImagePath $IsoPath | Out-Null
@@ -725,7 +726,7 @@ if ($SecureBoot2023) {
     # after the LCU the WIM keeps superseded data: export it again to shrink it
     Write-Host "    -> Compressing the updated boot.wim..." -ForegroundColor Gray
     $bootNew = Join-Path $workRoot "boot_new.wim"
-    & dism.exe /Export-Image /SourceImageFile:"$dstBootWim" /SourceIndex:1 /DestinationImageFile:"$bootNew" /Compress:max | Out-Null
+    & dism.exe /Export-Image /SourceImageFile:"$dstBootWim" /SourceIndex:1 /DestinationImageFile:"$bootNew" /Compress:max /Bootable | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Export of boot.wim failed" }
     Move-Item -LiteralPath $bootNew -Destination $dstBootWim -Force
 }

@@ -136,10 +136,15 @@ try {
     $peSys32 = Join-Path $mountDir "Windows\System32"
     Copy-Item -Path $sevenZipExe -Destination (Join-Path $peSys32 "7z.exe") -Force
     Copy-Item -Path $sevenZipDll -Destination (Join-Path $peSys32 "7z.dll") -Force
-    # bootsect.exe is not in boot.wim; the ISO ships it in boot\ (same architecture as WinPE). Needed for Legacy (MBR) installs.
+    # bootsect.exe is needed for Legacy (MBR) installs. Many boot.wim images already have it in System32 (owned by
+    # TrustedInstaller, so it cannot be overwritten); otherwise copy it from boot\ of the ISO (same architecture as WinPE).
     $bootsectSrc = Join-Path $isoDir "boot\bootsect.exe"
-    if (Test-Path $bootsectSrc) {
-        Copy-Item -Path $bootsectSrc -Destination (Join-Path $peSys32 "bootsect.exe") -Force
+    $bootsectDst = Join-Path $peSys32 "bootsect.exe"
+    if (Test-Path $bootsectDst) {
+        Write-Host "    [OK] bootsect.exe уже є у WinPE." -ForegroundColor DarkGray
+    } elseif (Test-Path $bootsectSrc) {
+        try { Copy-Item -Path $bootsectSrc -Destination $bootsectDst -Force -ErrorAction Stop }
+        catch { Write-Host "    [УВАГА] Не вдалося скопіювати bootsect.exe у WinPE: $($_.Exception.Message)" -ForegroundColor Yellow }
     } else {
         Write-Host "    [УВАГА] У ISO немає boot\bootsect.exe — встановлення в режимі Legacy (MBR) з WinPE не запише завантажувальний код." -ForegroundColor Yellow
     }

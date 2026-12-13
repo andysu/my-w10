@@ -57,6 +57,29 @@ if (-not (Test-Path $sevenZipExe) -or -not (Test-Path $sevenZipDll)) {
     }
 }
 
+# 1b. Explorer++ (GPL-3.0, github.com/derceg/explorerplusplus): a small file manager for WinPE, menu item [E].
+#     The release is not code-signed, so the download is pinned to its SHA256. Optional: the build goes on without it.
+$eppVersion = "1.4.0"
+$eppSha256 = @{ x86 = "39E70F86895568138AB509D5965E104CBCA56DDA05AC1925FD7E65A57DA7BC40"; x64 = "81EC54586DFEF888B886D409AFA22E31F22D4F6BA35D52D93074B4EE64B79B0C" }
+$eppDir = Join-Path $toolsDir "explorerpp\$eppVersion\$TargetArch"
+$eppExe = Join-Path $eppDir "Explorer++.exe"
+if (-not (Test-Path $eppExe)) {
+    $eppZip = Join-Path $env:TEMP "explorerpp_$TargetArch.zip"
+    try {
+        Write-Host "    -> Downloading Explorer++ $eppVersion ($TargetArch)..." -ForegroundColor Cyan
+        Invoke-WebRequest -Uri "https://github.com/derceg/explorerplusplus/releases/download/version-$eppVersion/explorerpp_$TargetArch.zip" -OutFile $eppZip -UseBasicParsing
+        $got = (Get-FileHash -Path $eppZip -Algorithm SHA256).Hash
+        if ($got -ne $eppSha256[$TargetArch]) { throw "SHA256 mismatch ($got)" }
+        New-Item -ItemType Directory -Path $eppDir -Force | Out-Null
+        Expand-Archive -Path $eppZip -DestinationPath $eppDir -Force
+    } catch {
+        Write-Host "    [WARNING] Explorer++ is not added to WinPE: $($_.Exception.Message)" -ForegroundColor Yellow
+        Remove-Item -Path $eppDir -Recurse -Force -ErrorAction SilentlyContinue
+    } finally {
+        Remove-Item -Path $eppZip -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # Leftovers of an interrupted build (DISM processes, mounted images, attached ISO): see mount_cleanup.ps1
 . (Join-Path $PSScriptRoot "mount_cleanup.ps1")
 
@@ -210,6 +233,12 @@ try {
 
     Copy-Item -Path $sevenZipExe -Destination (Join-Path $peSys32 "7z.exe") -Force
     Copy-Item -Path $sevenZipDll -Destination (Join-Path $peSys32 "7z.dll") -Force
+    if (Test-Path $eppExe) {
+        $peEpp = Join-Path $mountDir "Program Files\ExplorerPP"
+        New-Item -ItemType Directory -Path $peEpp -Force | Out-Null
+        Copy-Item -Path (Join-Path $eppDir "*") -Destination $peEpp -Recurse -Force
+        Write-Host "    [OK] Explorer++ $eppVersion added (menu item [E])." -ForegroundColor Green
+    }
     # bootsect.exe is needed for Legacy (MBR) installs. Many boot.wim images already have it in System32 (owned by
     # TrustedInstaller, so it cannot be overwritten); otherwise copy it from boot\ of the ISO (same architecture as WinPE).
     $bootsectSrc = Join-Path $isoDir "boot\bootsect.exe"
@@ -247,6 +276,8 @@ set "KBD2="
 if exist "%SystemRoot%\System32\my-w10-kbd2.txt" set /p KBD2=<"%SystemRoot%\System32\my-w10-kbd2.txt"
 set "KBD=%KBD1%"
 wpeutil SetKeyboardLayout %KBD1% >nul 2>&1
+rem File manager (added at build time when the download succeeded)
+set "EPP=%SystemDrive%\Program Files\ExplorerPP\Explorer++.exe"
 
 :MAIN_MENU
 cls
@@ -285,11 +316,17 @@ echo.
 echo   [M] Enter path to .iso manually
 echo   [D] Show disk list (diskpart)
 echo   [C] Open Command Prompt (cmd.exe)
+if exist "%EPP%" echo   [E] Open file manager (Explorer++)
 if defined KBD2 echo   [K] Switch keyboard (English / %KBD2%)
 echo   [R] Reboot PC
 echo.
 set "PICK="
-set /p "PICK=Select ISO number or action (1-%ISO_COUNT%/M/D/C/K/R): "
+set /p "PICK=Select ISO number or action (1-%ISO_COUNT%/M/D/C/E/K/R): "
+
+if /i "%PICK%"=="E" (
+    if exist "%EPP%" (start "" "%EPP%") else (echo [ERROR] Explorer++ is not in this WinPE. & pause)
+    goto MAIN_MENU
+)
 
 if /i "%PICK%"=="K" (
     if defined KBD2 (

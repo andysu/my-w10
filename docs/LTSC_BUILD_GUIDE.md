@@ -60,7 +60,7 @@ The project targets the Ukrainian (`uk-ua`) edition. For other languages see [Bu
 | `scripts/fetch_tools.ps1` | Checks `tools\oscdimg.exe` and downloads it from GitHub when missing |
 | `scripts/fetch_updates.ps1` | Finds and downloads the security / .NET updates and Dynamic Updates from the Microsoft Update Catalog |
 | `scripts/build_pipeline.ps1` | Full cycle: ISO extraction, DISM servicing, drivers, offline tweaks, ESD and `oscdimg.exe` |
-| `scripts/build_winpe.ps1` | Builds the compact `WinPE_<arch>_<YYYY-MM>.iso` with `7-Zip`, drivers and the `winpe_menu.cmd` wizard |
+| `scripts/build_winpe.ps1` | Builds the compact `WinPE_<arch>_<YYYY-MM>.iso` with `7-Zip`, `Explorer++`, drivers and the `winpe_menu.cmd` wizard |
 | `scripts/post_install.ps1` | Interactive post-setup configuration: optimizations, privacy, drivers from Windows Update, software |
 | `drivers/x86/Intel_RST_14.8.18.1066_32bit_AHCI/` | Modified signed Intel RST `x86` driver (`iaAHCIC.inf`, `iaStorA.sys`, `iaStorF.sys`, certificate `Win-RAID CA.cer`) |
 | `drivers/x64/Intel_RST_14.8.16.1063_64bit_AHCI/` | Official WHQL Intel RST `x64` driver from the Microsoft Update Catalog (`iaahcic.inf`, `iaStorA.sys`, `iaStorF.sys`, `iaAHCIC.cat`) |
@@ -127,7 +127,7 @@ The project targets the Ukrainian (`uk-ua`) edition. For other languages see [Bu
 
 ### Alternative: compact WinPE (`scripts\build_winpe.ps1`)
 If the `Win10_...iso` does not start in Ventoy's `Normal mode` on the target PC, choose mode `[2]` or `[3]` in `start.ps1` to build `output\WinPE_<arch>_<YYYY-MM>.iso` (~300–380 MB, no Windows ADK needed). One WinPE is built per run, for the architecture of the chosen ISO: build from an `x64` ISO for 64-bit UEFI PCs and from an `x86` ISO for old 32-bit PCs.
-- based on the clean `boot.wim` (index 1) of the source ISO, with `drivers\<arch>\`, `7z.exe` / `7z.dll`, `diskpart`, `dism`, `bcdboot`, `bootsect` and the auto-started `winpe_menu.cmd` wizard;
+- based on the clean `boot.wim` (index 1) of the source ISO, with `drivers\<arch>\`, `7z.exe` / `7z.dll`, `Explorer++` 1.4.0 (GPL-3.0, from its GitHub release, checked by SHA256; menu item `[E]`; skipped if the download fails), an English (US) keyboard by default (`[K]` switches to the ISO's layout), `diskpart`, `dism`, `bcdboot`, `bootsect` and the auto-started `winpe_menu.cmd` wizard;
 - **Secure Boot.** `start.ps1` asks which UEFI boot manager to put on the WinPE ISO:
   - `[1]` the stock one signed with the 2011 certificate (default): old PCs and most new ones;
   - `[2]` signed with the 2023 certificate (`build_winpe.ps1 -SecureBoot2023`): for PCs where the 2011 boot manager is revoked (BlackLotus mitigation) or whose firmware trusts only *Windows UEFI CA 2023*. The builder adds the newest SSU + LCU from `updates\<arch>\` to WinPE and takes `bootmgfw_EX.efi`, the `_EX` fonts and `efisys_EX.bin` from it. With Secure Boot on, such media does **not** start on PCs without the 2023 certificate. The wizard then also puts the 2023 boot manager on the disks it makes bootable.

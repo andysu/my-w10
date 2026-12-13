@@ -22,16 +22,3 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <https://unlicense.org/>
-
------------------------------------------------------------------------
-Third-party files in this repository are NOT covered by this dedication
-and stay under their owners' terms:
-
-- drivers/    Intel Rapid Storage Technology drivers (Intel Corporation;
-              WHQL packages from the Microsoft Update Catalog and a
-              modified 32-bit AHCI package from Win-RAID)
-- tools/oscdimg.exe   Microsoft Windows ADK tool (Microsoft Corporation)
-
-Programs downloaded or picked up during a build (7-Zip, Explorer++,
-WinNTSetup, Windows updates, Office, etc.) are likewise under their
-own licences and are not part of this repository.

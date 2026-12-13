@@ -97,4 +97,4 @@ Adding a second language *next to* Ukrainian (two editions from one repository) 
 
 ## License
 
-The scripts and documentation are released into the **public domain** ([The Unlicense](LICENSE)): use, copy, change, sell or embed them in anything, no conditions and no attribution needed. Third-party files kept here (the Intel drivers in `drivers/`, `tools/oscdimg.exe`) and the programs a build downloads (7-Zip, Explorer++, WinNTSetup, Windows updates, Office, ...) stay under their own owners' licences.
+The scripts and documentation are released into the **public domain** ([The Unlicense](LICENSE)): use, copy, change, sell or embed them in anything, no conditions and no attribution needed. Third-party files kept here (the Intel drivers in `drivers/`, `tools/oscdimg.exe`) and the programs a build downloads (7-Zip, Explorer++, WinNTSetup, Windows updates, Office, ...) stay under their own owners' licences (see [NOTICE](NOTICE)).

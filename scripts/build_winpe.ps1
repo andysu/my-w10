@@ -123,6 +123,17 @@ try {
     & dism.exe /Image:"$mountDir" /Set-TargetPath:X:\
     if ($LASTEXITCODE -ne 0) { throw "Could not set the WinPE target path to X:\ (code $LASTEXITCODE)" }
 
+    # Keyboard: English (US) by default; the ISO's own layout (for example Ukrainian) stays as the second one,
+    # switchable with [K] in the menu. The text of the menu itself is English already.
+    $intl = (& dism.exe /English /Image:"$mountDir" /Get-Intl) -join "`n"
+    $kbd2 = if ($intl -match '(?m)^\s*Active keyboard\(s\)\s*:\s*([0-9A-Fa-f]{4}:[0-9A-Fa-f{}-]+)') { $matches[1] } else { "" }
+    if ($kbd2 -match '^0409:') { $kbd2 = "" }
+    $locales = if ($kbd2) { "0409:00000409;$kbd2" } else { "0409:00000409" }
+    & dism.exe /Image:"$mountDir" /Set-InputLocale:$locales | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Host "    [WARNING] Could not set the WinPE keyboard to English (code $LASTEXITCODE)." -ForegroundColor Yellow }
+    [System.IO.File]::WriteAllText((Join-Path $mountDir "Windows\System32\my-w10-kbd2.txt"), $kbd2, [System.Text.Encoding]::ASCII)
+    Write-Host "    [OK] WinPE keyboard: English (US)$(if ($kbd2) { ", second layout $kbd2 ([K] in the menu)" })." -ForegroundColor Green
+
     if ($hasDrivers) {
         Write-Host "    -> Integrating drivers ($TargetArch)..." -ForegroundColor Cyan
         & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
@@ -230,13 +241,19 @@ set "BOOT2023=0"
 if exist "%SystemRoot%\System32\my-w10-boot2023.flag" set "BOOT2023=1"
 set "EFIARCH=x64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="x86" set "EFIARCH=ia32"
+rem Keyboard: English (US) first; [K] switches to the second layout of the ISO and back
+set "KBD1=0409:00000409"
+set "KBD2="
+if exist "%SystemRoot%\System32\my-w10-kbd2.txt" set /p KBD2=<"%SystemRoot%\System32\my-w10-kbd2.txt"
+set "KBD=%KBD1%"
+wpeutil SetKeyboardLayout %KBD1% >nul 2>&1
 
 :MAIN_MENU
 cls
 echo ========================================================================
 echo                  my-w10 WinPE: ISO Installer ^& Tools
 echo ========================================================================
-echo   This PC booted in %FW% mode.   Secure Boot 2023 boot files: %BOOT2023%
+echo   This PC booted in %FW% mode.   Secure Boot 2023 boot files: %BOOT2023%   Keyboard: %KBD%
 echo ========================================================================
 echo.
 echo Scanning drives for .iso images...
@@ -263,16 +280,24 @@ for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
     )
 )
 
-if "%ISO_COUNT%"=="0" echo   [!] No .iso files found automatically.
+if "%ISO_COUNT%"=="0" echo   [^^!] No .iso files found automatically.
 echo.
 echo   [M] Enter path to .iso manually
 echo   [D] Show disk list (diskpart)
 echo   [C] Open Command Prompt (cmd.exe)
+if defined KBD2 echo   [K] Switch keyboard (English / %KBD2%)
 echo   [R] Reboot PC
 echo.
 set "PICK="
-set /p "PICK=Select ISO number or action (1-%ISO_COUNT%/M/D/C/R): "
+set /p "PICK=Select ISO number or action (1-%ISO_COUNT%/M/D/C/K/R): "
 
+if /i "%PICK%"=="K" (
+    if defined KBD2 (
+        if "!KBD!"=="%KBD1%" (set "KBD=%KBD2%") else (set "KBD=%KBD1%")
+        wpeutil SetKeyboardLayout !KBD! >nul 2>&1
+    )
+    goto MAIN_MENU
+)
 if /i "%PICK%"=="C" (
     cls
     echo Type 'winpe_menu' to return to menu.

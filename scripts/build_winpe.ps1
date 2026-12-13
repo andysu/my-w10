@@ -80,6 +80,44 @@ if (-not (Test-Path $eppExe)) {
     }
 }
 
+# 1c. WinNTSetup (freeware by JFX, closed source; official download only via the links in the MSFN thread
+#     msfn.org/board/topic/149612). It cannot be fetched by script and is not ours to redistribute, so the user puts the
+#     downloaded archive (.zip/.7z/.rar) or the unpacked folder into <WorkDir>\tools\winntsetup\. Optional: menu item [W].
+function Get-PeMachine([string]$Path) {
+    try {
+        $fs = [System.IO.File]::OpenRead($Path)
+        try { $b = New-Object byte[] 1024; [void]$fs.Read($b, 0, 1024) } finally { $fs.Close() }
+        $pe = [BitConverter]::ToInt32($b, 0x3C)
+        if ($pe -lt 0 -or $pe -gt 1000) { return $null }
+        switch ([BitConverter]::ToUInt16($b, $pe + 4)) { 0x14C { "x86" } 0x8664 { "x64" } default { $null } }
+    } catch { $null }
+}
+$wnsRoot = Join-Path $toolsDir "winntsetup"
+$wnsExe = $null
+if (Test-Path $wnsRoot) {
+    $wnsArchive = Get-ChildItem -Path $wnsRoot -File | Where-Object { $_.Extension -in ".zip", ".7z", ".rar" } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($wnsArchive) {
+        $wnsUnpacked = Join-Path $wnsRoot ("_" + $wnsArchive.BaseName)
+        if (-not (Test-Path $wnsUnpacked)) {
+            Write-Host "    -> Unpacking $($wnsArchive.Name)..." -ForegroundColor Cyan
+            & $sevenZipExe x $wnsArchive.FullName "-o$wnsUnpacked" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-Host "    [WARNING] Could not unpack $($wnsArchive.Name)." -ForegroundColor Yellow }
+        }
+    }
+    $wnsExe = Get-ChildItem -Path $wnsRoot -Recurse -File -Filter "WinNTSetup*.exe" -ErrorAction SilentlyContinue |
+        Where-Object { (Get-PeMachine $_.FullName) -eq $TargetArch } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $wnsExe) {
+        Write-Host "    [WARNING] tools\winntsetup has no $TargetArch WinNTSetup*.exe: WinNTSetup is not added." -ForegroundColor Yellow
+    } else {
+        $sig = Get-AuthenticodeSignature -LiteralPath $wnsExe.FullName
+        $sigText = if ($sig.Status -eq "Valid") { "signed: $($sig.SignerCertificate.Subject)" } else { "not code-signed" }
+        Write-Host "    [OK] WinNTSetup found: $($wnsExe.Name) $($wnsExe.VersionInfo.FileVersion) ($sigText)." -ForegroundColor Green
+    }
+} else {
+    Write-Host "    [INFO] WinNTSetup: put the archive from msfn.org/board/topic/149612 into $wnsRoot to get menu item [W]." -ForegroundColor DarkGray
+}
+
 # Leftovers of an interrupted build (DISM processes, mounted images, attached ISO): see mount_cleanup.ps1
 . (Join-Path $PSScriptRoot "mount_cleanup.ps1")
 
@@ -239,6 +277,16 @@ try {
         Copy-Item -Path (Join-Path $eppDir "*") -Destination $peEpp -Recurse -Force
         Write-Host "    [OK] Explorer++ $eppVersion added (menu item [E])." -ForegroundColor Green
     }
+    Remove-Item -Path (Join-Path $peSys32 "my-w10-wns.txt") -Force -ErrorAction SilentlyContinue
+    if ($wnsExe) {
+        # The whole program folder (Tools\, ini files) goes along; the menu reads the exe path from my-w10-wns.txt
+        $peWns = Join-Path $mountDir "Program Files\WinNTSetup"
+        New-Item -ItemType Directory -Path $peWns -Force | Out-Null
+        Copy-Item -Path (Join-Path $wnsExe.DirectoryName "*") -Destination $peWns -Recurse -Force
+        Get-ChildItem -Path $peWns -Recurse -File | Where-Object { $_.Extension -in ".zip", ".7z", ".rar" } | Remove-Item -Force
+        [System.IO.File]::WriteAllText((Join-Path $peSys32 "my-w10-wns.txt"), "%SystemDrive%\Program Files\WinNTSetup\$($wnsExe.Name)", [System.Text.Encoding]::ASCII)
+        Write-Host "    [OK] WinNTSetup added (menu item [W])." -ForegroundColor Green
+    }
     # bootsect.exe is needed for Legacy (MBR) installs. Many boot.wim images already have it in System32 (owned by
     # TrustedInstaller, so it cannot be overwritten); otherwise copy it from boot\ of the ISO (same architecture as WinPE).
     $bootsectSrc = Join-Path $isoDir "boot\bootsect.exe"
@@ -278,6 +326,9 @@ set "KBD=%KBD1%"
 wpeutil SetKeyboardLayout %KBD1% >nul 2>&1
 rem File manager (added at build time when the download succeeded)
 set "EPP=%SystemDrive%\Program Files\ExplorerPP\Explorer++.exe"
+set "WNS="
+if exist "%SystemRoot%\System32\my-w10-wns.txt" set /p WNS=<"%SystemRoot%\System32\my-w10-wns.txt"
+if defined WNS call set "WNS=%WNS%"
 
 :MAIN_MENU
 cls
@@ -325,14 +376,22 @@ echo   [M] Enter path to .iso manually
 echo   [D] Show disk list (diskpart)
 echo   [C] Open Command Prompt (cmd.exe)
 if exist "%EPP%" echo   [E] Open file manager (Explorer++)
+if defined WNS if exist "%WNS%" echo   [W] WinNTSetup: install any Windows (XP ... 11) with more options
 if defined KBD2 echo   [K] Switch keyboard (English / %KBD2%)
 echo   [R] Reboot PC
 echo.
 set "PICK="
-set /p "PICK=Select ISO number or action (1-%ISO_COUNT%/M/D/C/E/K/R): "
+set /p "PICK=Select ISO number or action (1-%ISO_COUNT%/M/D/C/E/W/K/R): "
 
 if /i "%PICK%"=="E" (
     if exist "%EPP%" (start "" "%EPP%") else (echo [ERROR] Explorer++ is not in this WinPE. & pause)
+    goto MAIN_MENU
+)
+
+if /i "%PICK%"=="W" (
+    if defined WNS if exist "%WNS%" (start "" "%WNS%" & goto MAIN_MENU)
+    echo [ERROR] WinNTSetup is not in this WinPE: put its archive into tools\winntsetup before the build.
+    pause
     goto MAIN_MENU
 )
 

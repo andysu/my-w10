@@ -405,9 +405,11 @@ if "%DISK_NUM%"=="%PROT_BOOT%" (
     goto SELECT_DISK
 )
 
+rem XP-BEGIN
 rem Windows XP / Server 2003 media (I386\SETUPLDR.BIN, no install.wim) has its own install mode
 call :DETECT_XP
 if defined XP_DIR goto XP_MODE
+rem XP-END
 
 set "REC=2"
 if "%FW%"=="UEFI" set "REC=1"
@@ -750,6 +752,7 @@ set "DOL="
 for /f "tokens=1,3" %%A in ('diskpart /s "%TEMP%\dv.txt" ^| findstr /b /l /c:"*"') do if "%%A"=="*" set "DOL=%%B"
 exit /b 0
 
+rem XP-BEGIN
 :DETECT_XP
 rem Windows XP / Server 2003 (NT 5.x Setup): I386\SETUPLDR.BIN on the ISO. No ( ) blocks: see :DETECT_WIM.
 set "XP_DIR="
@@ -876,6 +879,7 @@ goto MAIN_MENU
 echo [ERROR] Copying the XP setup files failed.
 pause
 goto MAIN_MENU
+rem XP-END
 
 :INSTALL_DONEecho.
 echo ========================================================================
@@ -888,6 +892,8 @@ goto MAIN_MENU
 '@
 
     # cmd.exe needs CRLF: with LF only (script fetched by irm) goto/call can miss labels
+    # Windows XP (32-bit only) is installed from the x86 WinPE; the x64 WinPE does not carry that part of the wizard
+    if ($TargetArch -ne "x86") { $menuCmd = [regex]::Replace($menuCmd, '(?ms)^rem XP-BEGIN\r?\n.*?^rem XP-END\r?\n', '') }
     [System.IO.File]::WriteAllText((Join-Path $peSys32 "winpe_menu.cmd"), ($menuCmd -replace "`r?`n", "`r`n"), [System.Text.Encoding]::ASCII)
 
     $startnetPath = Join-Path $peSys32 "startnet.cmd"

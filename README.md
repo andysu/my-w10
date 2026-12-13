@@ -8,6 +8,19 @@ Supported reference images (`uk-ua`):
 - **`x86`**: `uk-ua_windows_10_enterprise_ltsc_2021_x86_dvd_aa372ed6.iso`
 - **`x64`**: `uk-ua_windows_10_enterprise_ltsc_2021_x64_dvd_816da3c3.iso`
 
+## Editions and support dates
+
+The builder only prepares the image. **Activation and licensing are outside the scope of this project**: the builder contains no product keys and does not change or activate the edition, which stays the one of the source ISO. Use a licence that fits your case.
+
+| Edition | Build | Security updates until |
+| :--- | :--- | :--- |
+| Windows 10 Enterprise LTSC 2021 (the reference ISOs) | 19044 (21H2) | 12 January 2027 |
+| Windows 10 IoT Enterprise LTSC 2021 | 19044 (21H2) | 13 January 2032 |
+| Windows 11 Enterprise LTSC 2024 | 26100 (24H2) | 9 October 2029 |
+| Windows 11 IoT Enterprise LTSC 2024 | 26100 (24H2) | 10 October 2034 |
+
+Enterprise LTSC 2021 and IoT Enterprise LTSC 2021 share the build and the cumulative updates, so the builder handles both the same way. The LTSC 2024 editions are Windows 11 and are not supported by this builder.
+
 ## Quick start (one command)
 
 1. Open **PowerShell** as **Administrator**.

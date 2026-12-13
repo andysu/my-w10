@@ -1,6 +1,6 @@
 # A modern, fast and lean system: what is implemented
 
-Status of `my-w10` as of December 2026. Every recommendation of the earlier report is implemented. The only open item is the switch to an IoT licence (see [TODO.md](../TODO.md)).
+Status of `my-w10` as of December 2026. Every recommendation of the earlier report is implemented. Activation and licensing are outside the scope of the project (see [Editions and support dates](../README.md#editions-and-support-dates)).
 
 > Project principle: only **.NET Framework 3.5, updates and drivers** are integrated into the image. Everything else is installed on the running system by `post_install.ps1`, mostly through WinGet.
 
@@ -93,4 +93,4 @@ Remaining options by impact: feature/capability removal, then the Defender kit. 
 
 ## 4. Open items
 
-- **Windows 10 IoT Enterprise LTSC 2021 licence** — security updates for Enterprise LTSC 2021 end on **12 January 2027**. Details in [TODO.md](../TODO.md).
+None. Activation and licensing are outside the scope of the project; editions and their support dates are listed in [README.md](../README.md#editions-and-support-dates).

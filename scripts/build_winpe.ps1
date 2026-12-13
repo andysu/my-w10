@@ -405,6 +405,10 @@ if "%DISK_NUM%"=="%PROT_BOOT%" (
     goto SELECT_DISK
 )
 
+rem Windows XP / Server 2003 media (I386\SETUPLDR.BIN, no install.wim) has its own install mode
+call :DETECT_XP
+if defined XP_DIR goto XP_MODE
+
 set "REC=2"
 if "%FW%"=="UEFI" set "REC=1"
 echo.
@@ -746,8 +750,134 @@ set "DOL="
 for /f "tokens=1,3" %%A in ('diskpart /s "%TEMP%\dv.txt" ^| findstr /b /l /c:"*"') do if "%%A"=="*" set "DOL=%%B"
 exit /b 0
 
-:INSTALL_DONE
+:DETECT_XP
+rem Windows XP / Server 2003 (NT 5.x Setup): I386\SETUPLDR.BIN on the ISO. No ( ) blocks: see :DETECT_WIM.
+set "XP_DIR="
+set "XP_X64="
+7z.exe l -ba "%ISO_PATH%" "I386\SETUPLDR.BIN" 2>nul | find /i "SETUPLDR.BIN" >nul
+if not errorlevel 1 set "XP_DIR=I386"
+7z.exe l -ba "%ISO_PATH%" "AMD64\SETUPLDR.BIN" 2>nul | find /i "SETUPLDR.BIN" >nul
+if not errorlevel 1 set "XP_X64=1"
+exit /b 0
+
+:XP_MODE
 echo.
+echo This ISO is Windows XP / Server 2003 (text-mode Setup from the I386 folder).
+if defined XP_X64 (
+    echo [ERROR] 64-bit XP / 2003 media - AMD64 folder - is not supported yet.
+    pause
+    goto MAIN_MENU
+)
+echo.
+echo   [X] Install Windows XP on Disk %DISK_NUM%: ONE partition - MBR, NTFS, active.
+echo       The setup files are copied to that partition and XP Setup starts from it
+echo       after a reboot; XP is installed onto the same partition.
+echo   [B] Back
+echo.
+echo   XP has no SATA AHCI, NVMe or USB 3 drivers: set SATA to IDE / Compatible
+echo   in the BIOS, otherwise Setup stops with a blue screen 0x7B.
+echo.
+set "MODE="
+set /p "MODE=Choose mode (X/B): "
+if /i not "%MODE%"=="X" goto MAIN_MENU
+if "%FW%"=="UEFI" (
+    echo.
+    echo [WARNING] This PC booted WinPE in UEFI mode. Windows XP boots only in Legacy BIOS:
+    echo           enable CSM / Legacy boot in the firmware before booting from Disk %DISK_NUM%.
+    set "GO="
+    set /p "GO=Continue anyway? (Y/N): "
+    if /i not "!GO!"=="Y" goto MAIN_MENU
+)
+echo.
+echo [WARNING] ALL DATA ON DISK %DISK_NUM% WILL BE ERASED!
+set "CONFIRM="
+set /p "CONFIRM=Type YES to continue: "
+if /i not "%CONFIRM%"=="YES" goto MAIN_MENU
+
+rem Same layout as XP's own winnt.exe / winnt32 "local source" install:
+rem   \$WIN_NT$.~LS\I386  full source       \$WIN_NT$.~BT  text-mode boot files + WINNT.SIF
+rem   \NTLDR = SETUPLDR.BIN, \NTDETECT.COM, \TXTSETUP.SIF; NT 5 boot code (bootsect /nt52) starts it.
+set "XPD=Q"
+echo.
+echo [1/5] Partitioning Disk %DISK_NUM%: one MBR NTFS partition...
+> "%TEMP%\dp.txt" (
+    echo select disk %DISK_NUM%
+    echo clean
+    echo convert mbr
+    echo create partition primary
+    echo format quick fs=ntfs label="WinXP"
+    echo active
+    echo assign letter=%XPD%
+)
+diskpart /s "%TEMP%\dp.txt"
+if errorlevel 1 goto XP_FAIL_DP
+if not exist "%XPD%:\" goto XP_FAIL_DP
+
+echo.
+echo [2/5] Copying the XP source to %XPD%:\$WIN_NT$.~LS\I386...
+7z.exe x "%ISO_PATH%" "I386" -o"%XPD%:\$WIN_NT$.~LS" -y >nul
+if errorlevel 1 goto XP_FAIL_COPY
+if not exist "%XPD%:\$WIN_NT$.~LS\I386\SETUPLDR.BIN" goto XP_FAIL_COPY
+7z.exe l -ba "%ISO_PATH%" "$OEM$" 2>nul | find /i "$OEM$" >nul
+if not errorlevel 1 7z.exe x "%ISO_PATH%" "$OEM$" -o"%XPD%:\$WIN_NT$.~LS" -y >nul
+
+echo [3/5] Preparing the text-mode boot folder %XPD%:\$WIN_NT$.~BT...
+xcopy "%XPD%:\$WIN_NT$.~LS\I386\*" "%XPD%:\$WIN_NT$.~BT\" /E /H /I /Y /Q >nul
+if errorlevel 1 goto XP_FAIL_COPY
+set "XP_SIF_OLD="
+if exist "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" set "XP_SIF_OLD=1"
+if exist "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" ren "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" WINNT.ORI
+> "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" (
+    echo [Data]
+    echo MsDosInitiated="1"
+    echo floppyless="1"
+    echo AutoPartition="0"
+    echo UseSignatures="no"
+    echo InstallDir="\WINDOWS"
+    echo winntupgrade="no"
+    echo win9xupgrade="no"
+    echo OriSrc="A:\I386"
+    echo OriTyp="5"
+)
+
+echo [4/5] Copying the Setup loader to %XPD%:\ ...
+copy /y "%XPD%:\$WIN_NT$.~LS\I386\SETUPLDR.BIN" "%XPD%:\NTLDR" >nul
+if errorlevel 1 goto XP_FAIL_COPY
+copy /y "%XPD%:\$WIN_NT$.~LS\I386\NTDETECT.COM" "%XPD%:\NTDETECT.COM" >nul
+if errorlevel 1 goto XP_FAIL_COPY
+copy /y "%XPD%:\$WIN_NT$.~LS\I386\TXTSETUP.SIF" "%XPD%:\TXTSETUP.SIF" >nul
+if errorlevel 1 goto XP_FAIL_COPY
+if exist "%XPD%:\$WIN_NT$.~LS\I386\BOOTFONT.BIN" copy /y "%XPD%:\$WIN_NT$.~LS\I386\BOOTFONT.BIN" "%XPD%:\BOOTFONT.BIN" >nul
+
+echo [5/5] Writing the Windows XP boot code (NT 5)...
+bootsect.exe /nt52 %XPD%: /mbr
+if errorlevel 1 (
+    echo [ERROR] bootsect failed: the disk is not bootable.
+    pause
+    goto MAIN_MENU
+)
+echo.
+echo ========================================================================
+echo   Remove the USB drive and reboot. Boot from Disk %DISK_NUM% in Legacy BIOS mode:
+echo   the blue Windows XP Setup starts. Install to the existing partition C:
+echo   and choose "Leave the current file system intact (no changes)".
+echo   Do NOT format it: the setup files are on that partition.
+if defined XP_SIF_OLD echo   Note: the ISO's I386\WINNT.SIF answers were replaced, kept as WINNT.ORI.
+echo ========================================================================
+pause
+goto MAIN_MENU
+
+:XP_FAIL_DP
+echo [ERROR] DiskPart failed: the XP partition was not created.
+pause
+goto MAIN_MENU
+
+:XP_FAIL_COPY
+echo [ERROR] Copying the XP setup files failed.
+pause
+goto MAIN_MENU
+
+:INSTALL_DONEecho.
 echo ========================================================================
 echo   WINDOWS INSTALLATION COMPLETE!
 echo   Remove USB drive and press any key to reboot into Windows OOBE.

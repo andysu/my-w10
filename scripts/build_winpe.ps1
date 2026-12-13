@@ -22,8 +22,8 @@ $toolsDir   = Join-Path $WorkDir "tools"
 $outputDir  = Join-Path $WorkDir "output"
 $oscdimg    = Join-Path $toolsDir "oscdimg.exe"
 
-if (-not (Test-Path $IsoPath)) { throw "ISO файл не знайдено: $IsoPath" }
-if (-not (Test-Path $oscdimg)) { throw "Не знайдено oscdimg.exe: $oscdimg" }
+if (-not (Test-Path $IsoPath)) { throw "ISO file not found: $IsoPath" }
+if (-not (Test-Path $oscdimg)) { throw "oscdimg.exe not found: $oscdimg" }
 if (-not (Test-Path $outputDir)) { New-Item -ItemType Directory -Path $outputDir -Force | Out-Null }
 
 # 1. Check/get 7z.exe + 7z.dll for the architecture
@@ -37,20 +37,20 @@ if (-not (Test-Path $sevenZipExe) -or -not (Test-Path $sevenZipDll)) {
     $msiTmp = Join-Path $env:TEMP "7z-$TargetArch.msi"
     $msiExt = Join-Path $env:TEMP "7z-ext-$TargetArch"
 
-    Write-Host "    -> Завантаження 7-Zip ($TargetArch) для інтеграції в WinPE..." -ForegroundColor Cyan
+    Write-Host "    -> Downloading 7-Zip ($TargetArch) for WinPE..." -ForegroundColor Cyan
     try {
         Invoke-WebRequest -Uri $msiUrl -OutFile $msiTmp -UseBasicParsing
         if (Test-Path $msiExt) { Remove-Item $msiExt -Recurse -Force }
         $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList "/a `"$msiTmp`" /qn TARGETDIR=`"$msiExt`"" -Wait -PassThru
-        if ($proc.ExitCode -ne 0) { throw "msiexec завершився з кодом $($proc.ExitCode)" }
+        if ($proc.ExitCode -ne 0) { throw "msiexec ended with code $($proc.ExitCode)" }
 
         $foundExe = Get-ChildItem -Path $msiExt -Filter "7z.exe" -Recurse | Select-Object -First 1
         $foundDll = Get-ChildItem -Path $msiExt -Filter "7z.dll" -Recurse | Select-Object -First 1
-        if (-not $foundExe -or -not $foundDll) { throw "Не знайдено 7z.exe / 7z.dll у розпакованому MSI." }
+        if (-not $foundExe -or -not $foundDll) { throw "7z.exe / 7z.dll not found in the extracted MSI." }
 
         Copy-Item -Path $foundExe.FullName -Destination $sevenZipExe -Force
         Copy-Item -Path $foundDll.FullName -Destination $sevenZipDll -Force
-        Write-Host "    [OK] 7-Zip ($TargetArch) підготовлено." -ForegroundColor Green
+        Write-Host "    [OK] 7-Zip ($TargetArch) ready." -ForegroundColor Green
     } finally {
         Remove-Item $msiTmp -Force -ErrorAction SilentlyContinue
         Remove-Item $msiExt -Recurse -Force -ErrorAction SilentlyContinue
@@ -67,7 +67,7 @@ function Clear-StaleMounts([string[]]$Dirs) {
     foreach ($d in $Dirs) {
         if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path $d) {
-            throw "Тека $d досі зайнята (змонтований образ або відкриті файли). Закрийте Провідник/антивірус у цій теці або перезавантажте ПК і повторіть."
+            throw "Folder $d is still in use (a mounted image or open files). Close Explorer/antivirus in this folder or restart the PC and try again."
         }
     }
 }
@@ -78,14 +78,14 @@ New-Item -ItemType Directory -Path $isoDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $isoDir "sources") -Force | Out-Null
 
 # 3. Copy the minimum boot files from the ISO
-Write-Host "    -> Монтування джерела ISO та витягування бази WinPE..." -ForegroundColor Cyan
+Write-Host "    -> Mounting the source ISO and taking the WinPE base..." -ForegroundColor Cyan
 $mountResult = Mount-DiskImage -ImagePath $IsoPath -PassThru
 $driveLetter = ($mountResult | Get-Volume).DriveLetter
 $srcRoot = "${driveLetter}:"
 
 try {
     $srcBootWim = Join-Path $srcRoot "sources\boot.wim"
-    if (-not (Test-Path $srcBootWim)) { throw "У вибраному ISO відсутній sources\boot.wim" }
+    if (-not (Test-Path $srcBootWim)) { throw "The selected ISO has no sources\boot.wim" }
 
     foreach ($folder in @("boot", "efi")) {
         $srcFolder = Join-Path $srcRoot $folder
@@ -102,9 +102,9 @@ try {
 
     # Export ONLY index 1 (Microsoft Windows PE) for the smallest size
     $dstBootWim = Join-Path $isoDir "sources\boot.wim"
-    Write-Host "    -> Експорт чистого WinPE (індекс 1) у boot.wim..." -ForegroundColor Cyan
+    Write-Host "    -> Exporting clean WinPE (index 1) to boot.wim..." -ForegroundColor Cyan
     & dism.exe /Export-Image /SourceImageFile:"$srcBootWim" /SourceIndex:1 /DestinationImageFile:"$dstBootWim" /Compress:max
-    if ($LASTEXITCODE -ne 0) { throw "Помилка експорту boot.wim індекс 1" }
+    if ($LASTEXITCODE -ne 0) { throw "Export of boot.wim index 1 failed" }
 } finally {
     Dismount-DiskImage -ImagePath $IsoPath | Out-Null
 }
@@ -121,17 +121,17 @@ $driversArchDir = Join-Path $WorkDir "drivers\$TargetArch"
 $hasDrivers = (Test-Path $driversArchDir) -and (@(Get-ChildItem -Path $driversArchDir -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
 
 & dism.exe /Cleanup-Wim | Out-Null
-Write-Host "    -> Монтування WinPE для додавання інструментів та драйверів..." -ForegroundColor Cyan
+Write-Host "    -> Mounting WinPE to add tools and drivers..." -ForegroundColor Cyan
 $mounted = $false
 try {
     & dism.exe /Mount-Wim /WimFile:"$dstBootWim" /Index:1 /MountDir:"$mountDir"
-    if ($LASTEXITCODE -ne 0) { throw "Не вдалося змонтувати boot.wim" }
+    if ($LASTEXITCODE -ne 0) { throw "Could not mount boot.wim" }
     $mounted = $true
 
     if ($hasDrivers) {
-        Write-Host "    -> Інтеграція драйверів ($TargetArch)..." -ForegroundColor Cyan
+        Write-Host "    -> Integrating drivers ($TargetArch)..." -ForegroundColor Cyan
         & dism.exe /Image:"$mountDir" /Add-Driver /Driver:"$driversArchDir" /Recurse
-        if ($LASTEXITCODE -ne 0) { Write-Host "    [УВАГА] Деякі драйвери не інтегрувалися (код $LASTEXITCODE)" -ForegroundColor Yellow }
+        if ($LASTEXITCODE -ne 0) { Write-Host "    [WARNING] Some drivers were not integrated (code $LASTEXITCODE)" -ForegroundColor Yellow }
     }
 
     $peSys32 = Join-Path $mountDir "Windows\System32"
@@ -144,41 +144,41 @@ try {
     if ($SecureBoot2023) {
         $exBootMgfw = Join-Path $mountDir "Windows\Boot\EFI_EX\bootmgfw_EX.efi"
         if (-not (Test-Path $exBootMgfw)) {
-            Write-Host "    -> Secure Boot 2023: додавання SSU + LCU у WinPE..." -ForegroundColor Cyan
+            Write-Host "    -> Secure Boot 2023: adding SSU + LCU to WinPE..." -ForegroundColor Cyan
             $updatesArchDir = Join-Path $WorkDir "updates\$TargetArch"
             $fetchScript = Join-Path $WorkDir "scripts\fetch_updates.ps1"
-            if (Test-Path $fetchScript) { & $fetchScript -TargetDir $updatesArchDir -Arch $TargetArch -WindowsVersion "21H2" }
+            if (Test-Path $fetchScript) { & $fetchScript -TargetDir $updatesArchDir -Arch $TargetArch -WindowsVersion "21H2" -LcuOnly }
             # newest LCU of this architecture (not .NET), as in build_pipeline.ps1
             $lcu = @(Get-ChildItem -Path $updatesArchDir -Filter "*.msu" -ErrorAction SilentlyContinue |
                 Where-Object { $_.Name -match "(?i)-$TargetArch(?:[-_.])" -and $_.Name -notmatch '(?i)-ndp\d*|-kb5011048-' } |
                 Sort-Object { if ($_.Name -match '(?i)-kb(\d+)') { [int64]$matches[1] } else { [int64]0 } } -Descending |
                 Select-Object -First 1)
-            if ($lcu.Count -eq 0) { throw "Secure Boot 2023: немає LCU (.msu) для $TargetArch у $updatesArchDir." }
+            if ($lcu.Count -eq 0) { throw "Secure Boot 2023: no LCU (.msu) for $TargetArch in $updatesArchDir." }
             $sig = Get-AuthenticodeSignature -LiteralPath $lcu[0].FullName
             if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
-                throw "Підпис $($lcu[0].Name) недійсний або не від Microsoft."
+                throw "The signature of $($lcu[0].Name) is invalid or not from Microsoft."
             }
             $pkgDir = Join-Path $workRoot "pkgs"
             New-Item -ItemType Directory -Path $pkgDir -Force | Out-Null
-            Write-Host "       Розпакування $($lcu[0].Name)..." -ForegroundColor Gray
+            Write-Host "       Expanding $($lcu[0].Name)..." -ForegroundColor Gray
             & expand.exe -f:* $lcu[0].FullName $pkgDir | Out-Null
             $cabs = @(Get-ChildItem -Path $pkgDir -Filter "*.cab" | Where-Object { $_.Name -notmatch '^WSUSSCAN' })
             $ordered = @($cabs | Where-Object { $_.Name -match '^SSU-' }) + @($cabs | Where-Object { $_.Name -notmatch '^SSU-' })
-            if ($ordered.Count -eq 0) { throw "У $($lcu[0].Name) не знайдено .cab-пакетів." }
+            if ($ordered.Count -eq 0) { throw "No .cab packages in $($lcu[0].Name)." }
             foreach ($c in $ordered) {
                 Write-Host "       [WinPE] $($c.Name)..." -ForegroundColor Yellow
                 & dism.exe /Image:"$mountDir" /Add-Package "/PackagePath:$($c.FullName)"
-                if ($LASTEXITCODE -notin @(0, 3010)) { throw "Помилка встановлення $($c.Name) у WinPE (код $LASTEXITCODE)" }
+                if ($LASTEXITCODE -notin @(0, 3010)) { throw "Installing $($c.Name) into WinPE failed (code $LASTEXITCODE)" }
             }
             & dism.exe /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase | Out-Null
             Remove-Item -Path $pkgDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-        if (-not (Test-Path $exBootMgfw)) { throw "Secure Boot 2023: після LCU у WinPE немає Windows\Boot\EFI_EX\bootmgfw_EX.efi (потрібне LCU не старіше 2024 року)." }
+        if (-not (Test-Path $exBootMgfw)) { throw "Secure Boot 2023: after the LCU WinPE has no Windows\Boot\EFI_EX\bootmgfw_EX.efi (an LCU from 2024 or later is needed)." }
 
         # UEFI boot manager of the ISO: efi\boot\boot<arch>.efi (and bootmgr.efi in the root)
         $efiBootDir = Join-Path $isoDir "efi\boot"
         $efiLoaders = @(Get-ChildItem -Path $efiBootDir -Filter "boot*.efi" -ErrorAction SilentlyContinue)
-        if ($efiLoaders.Count -eq 0) { throw "У ISO немає efi\boot\boot*.efi." }
+        if ($efiLoaders.Count -eq 0) { throw "The ISO has no efi\boot\boot*.efi." }
         foreach ($l in $efiLoaders) { Copy-Item -Path $exBootMgfw -Destination $l.FullName -Force }
         $exBootMgr = Join-Path $mountDir "Windows\Boot\EFI_EX\bootmgr_EX.efi"
         if ((Test-Path (Join-Path $isoDir "bootmgr.efi")) -and (Test-Path $exBootMgr)) {
@@ -193,13 +193,13 @@ try {
             }
         }
         $efisysSrc = Join-Path $mountDir "Windows\Boot\DVD_EX\EFI\en-US\efisys_EX.bin"
-        if (-not (Test-Path $efisysSrc)) { throw "Secure Boot 2023: у WinPE немає Windows\Boot\DVD_EX\EFI\en-US\efisys_EX.bin." }
+        if (-not (Test-Path $efisysSrc)) { throw "Secure Boot 2023: WinPE has no Windows\Boot\DVD_EX\EFI\en-US\efisys_EX.bin." }
         $efisysEx = Join-Path $workRoot "efisys_EX.bin"
         Copy-Item -Path $efisysSrc -Destination $efisysEx -Force
         # the wizard uses the 2023 boot files for the disks it makes bootable
         [System.IO.File]::WriteAllText((Join-Path $peSys32 "my-w10-boot2023.flag"), "1", [System.Text.Encoding]::ASCII)
         $issuer = (Get-AuthenticodeSignature -LiteralPath $exBootMgfw).SignerCertificate.Issuer
-        Write-Host "    [OK] Secure Boot 2023: завантажувач UEFI замінено (видавець підпису: $issuer)." -ForegroundColor Green
+        Write-Host "    [OK] Secure Boot 2023: UEFI boot manager replaced (signature issuer: $issuer)." -ForegroundColor Green
     }
 
     Copy-Item -Path $sevenZipExe -Destination (Join-Path $peSys32 "7z.exe") -Force
@@ -209,12 +209,12 @@ try {
     $bootsectSrc = Join-Path $isoDir "boot\bootsect.exe"
     $bootsectDst = Join-Path $peSys32 "bootsect.exe"
     if (Test-Path $bootsectDst) {
-        Write-Host "    [OK] bootsect.exe уже є у WinPE." -ForegroundColor DarkGray
+        Write-Host "    [OK] bootsect.exe is already in WinPE." -ForegroundColor DarkGray
     } elseif (Test-Path $bootsectSrc) {
         try { Copy-Item -Path $bootsectSrc -Destination $bootsectDst -Force -ErrorAction Stop }
-        catch { Write-Host "    [УВАГА] Не вдалося скопіювати bootsect.exe у WinPE: $($_.Exception.Message)" -ForegroundColor Yellow }
+        catch { Write-Host "    [WARNING] Could not copy bootsect.exe into WinPE: $($_.Exception.Message)" -ForegroundColor Yellow }
     } else {
-        Write-Host "    [УВАГА] У ISO немає boot\bootsect.exe — встановлення в режимі Legacy (MBR) з WinPE не запише завантажувальний код." -ForegroundColor Yellow
+        Write-Host "    [WARNING] The ISO has no boot\bootsect.exe: Legacy (MBR) installs from WinPE will not write the boot code." -ForegroundColor Yellow
     }
 
     $menuCmd = @'
@@ -711,9 +711,9 @@ goto MAIN_MENU
     ) -join "`r`n"
     [System.IO.File]::WriteAllText($startnetPath, $startnetContent, [System.Text.Encoding]::ASCII)
 
-    Write-Host "    -> Збереження змін у WinPE (Commit)..." -ForegroundColor Cyan
+    Write-Host "    -> Saving WinPE changes (commit)..." -ForegroundColor Cyan
     & dism.exe /Unmount-Wim /MountDir:"$mountDir" /Commit
-    if ($LASTEXITCODE -ne 0) { throw "Помилка збереження boot.wim" }
+    if ($LASTEXITCODE -ne 0) { throw "Saving boot.wim failed" }
     $mounted = $false
 } finally {
     if ($mounted) {
@@ -723,10 +723,10 @@ goto MAIN_MENU
 
 if ($SecureBoot2023) {
     # after the LCU the WIM keeps superseded data: export it again to shrink it
-    Write-Host "    -> Стиснення оновленого boot.wim..." -ForegroundColor Gray
+    Write-Host "    -> Compressing the updated boot.wim..." -ForegroundColor Gray
     $bootNew = Join-Path $workRoot "boot_new.wim"
     & dism.exe /Export-Image /SourceImageFile:"$dstBootWim" /SourceIndex:1 /DestinationImageFile:"$bootNew" /Compress:max | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Помилка експорту boot.wim" }
+    if ($LASTEXITCODE -ne 0) { throw "Export of boot.wim failed" }
     Move-Item -LiteralPath $bootNew -Destination $dstBootWim -Force
 }
 
@@ -736,20 +736,20 @@ $outIso = Join-Path $outputDir "WinPE_${TargetArch}_${stamp}.iso"
 $etfsboot = Join-Path $isoDir "boot\etfsboot.com"
 $efisys   = if ($efisysEx) { $efisysEx } else { Join-Path $isoDir "efi\microsoft\boot\efisys.bin" }
 
-if (-not (Test-Path $etfsboot)) { throw "Не знайдено завантажувач BIOS: $etfsboot" }
-if (-not (Test-Path $efisys)) { throw "Не знайдено завантажувач UEFI: $efisys" }
+if (-not (Test-Path $etfsboot)) { throw "BIOS boot loader not found: $etfsboot" }
+if (-not (Test-Path $efisys)) { throw "UEFI boot loader not found: $efisys" }
 
-Write-Host "    -> Генерація WinPE ISO: $outIso" -ForegroundColor Cyan
+Write-Host "    -> Creating the WinPE ISO: $outIso" -ForegroundColor Cyan
 & $oscdimg -m -o -u2 -udfver102 "-bootdata:2#p0,e,b$etfsboot#pEF,e,b$efisys" $isoDir $outIso
-if ($LASTEXITCODE -ne 0) { throw "Помилка oscdimg.exe (код $LASTEXITCODE)" }
+if ($LASTEXITCODE -ne 0) { throw "oscdimg.exe failed (code $LASTEXITCODE)" }
 
 $hash = (Get-FileHash -Path $outIso -Algorithm SHA256).Hash
 $sizeMb = [math]::Round((Get-Item $outIso).Length / 1MB, 1)
 Write-Host ""
 Write-Host "=========================================================================" -ForegroundColor Cyan
-Write-Host "                   WINPE ISO УСПІШНО ЗІБРАНО!                            " -ForegroundColor Green
+Write-Host "                   WINPE ISO BUILT SUCCESSFULLY!                         " -ForegroundColor Green
 Write-Host "=========================================================================" -ForegroundColor Cyan
-Write-Host "Файл   : $outIso ($sizeMb МБ)" -ForegroundColor White
+Write-Host "File   : $outIso ($sizeMb MB)" -ForegroundColor White
 Write-Host "SHA256 : $hash" -ForegroundColor Gray
 
 Remove-Item -Path $workRoot -Recurse -Force -ErrorAction SilentlyContinue

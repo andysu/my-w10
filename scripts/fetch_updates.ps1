@@ -4,7 +4,8 @@
     [string]$WindowsVersion = "21H2",
     [switch]$IncludePreview,
     [switch]$IncludeDynamic,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$LcuOnly          # only the LCU (WinPE needs no .NET)
 )
 
 $ErrorActionPreference = "Stop"
@@ -110,21 +111,22 @@ $queries = @(
     @{ Label = ".NET 3.5/4.8.1 Cumulative ($WindowsVersion $archNorm)"; Query = "Cumulative Update for .NET Framework 3.5, 4.8 and 4.8.1 for Windows 10 Version $WindowsVersion"; IsDotNet = $true; SkipNdp48 = $true }
 )
 
+if ($LcuOnly) { $queries = @($queries[0]) }
 $foundAny = $false
 foreach ($q in $queries) {
-    Write-Host "    -> Пошук: $($q.Label)..." -ForegroundColor Gray
+    Write-Host "    -> Searching: $($q.Label)..." -ForegroundColor Gray
     try {
         $item = Find-LatestCatalogUpdate -Query $q.Query -Label $q.Label -RequiredArch $archNorm -IsDotNet:$q.IsDotNet -AllowPreview:$IncludePreview
         if (-not $item) {
-            Write-Host "       [УВАГА] Не знайдено жодного запису в каталозі для: $($q.Query)" -ForegroundColor Yellow
+            Write-Host "       [WARNING] No catalog entry found for: $($q.Query)" -ForegroundColor Yellow
             continue
         }
         $foundAny = $true
-        Write-Host "       Знайдено: $($item.Title) [$($item.Date.ToString('yyyy-MM-dd'))]" -ForegroundColor Cyan
+        Write-Host "       Found: $($item.Title) [$($item.Date.ToString('yyyy-MM-dd'))]" -ForegroundColor Cyan
 
         $urls = Get-CatalogDownloadUrls -UpdateId $item.UpdateId
         if (-not $urls -or $urls.Count -eq 0) {
-            Write-Host "       [УВАГА] Не вдалося отримати пряме посилання на завантаження." -ForegroundColor Yellow
+            Write-Host "       [WARNING] Could not get a direct download link." -ForegroundColor Yellow
             continue
         }
 
@@ -137,16 +139,16 @@ foreach ($q in $queries) {
             $existingByKb = if ($item.KB) { Get-ChildItem -Path $TargetDir -Filter "*$($item.KB.ToLowerInvariant())*" -ErrorAction SilentlyContinue } else { $null }
 
             if ((Test-Path $destPath) -or $existingByKb) {
-                Write-Host "       [OK] Уже завантажено в кеші: $fileName" -ForegroundColor Green
+                Write-Host "       [OK] Already in the cache: $fileName" -ForegroundColor Green
                 continue
             }
 
             if ($CheckOnly) {
-                Write-Host "       [CHECK] Пряме посилання: $u" -ForegroundColor Green
+                Write-Host "       [CHECK] Direct link: $u" -ForegroundColor Green
                 continue
             }
 
-            Write-Host "       -> Завантаження $fileName..." -ForegroundColor Gray
+            Write-Host "       -> Downloading $fileName..." -ForegroundColor Gray
             if (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue) {
                 try {
                     Start-BitsTransfer -Source $u -Destination $destPath -DisplayName "my-w10: $fileName" -ErrorAction Stop
@@ -156,15 +158,15 @@ foreach ($q in $queries) {
             } else {
                 Invoke-WebRequest -Uri $u -OutFile $destPath -UseBasicParsing -TimeoutSec 600
             }
-            Write-Host "       [OK] Збережено: $destPath" -ForegroundColor Green
+            Write-Host "       [OK] Saved: $destPath" -ForegroundColor Green
         }
     } catch {
-        Write-Host "       [УВАГА] Помилка запиту до Microsoft Update Catalog: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "       [WARNING] Microsoft Update Catalog request failed: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 }
 
 if (-not $foundAny) {
-    Write-Host "    [INFO] Використовуватимуться локальні .msu/.cab файли, якщо вони є в $TargetDir." -ForegroundColor Yellow
+    Write-Host "    [INFO] Local .msu/.cab files in $TargetDir will be used, if present." -ForegroundColor Yellow
 }
 
 # -------------------------------------------------------------------------
@@ -181,7 +183,7 @@ function Get-CatalogUpdateDescription([string]$UpdateId) {
 }
 
 if ($IncludeDynamic) {
-    Write-Host "    -> Пошук Dynamic Update (Setup DU / Safe OS DU) для $archNorm..." -ForegroundColor Gray
+    Write-Host "    -> Searching Dynamic Update (Setup DU / Safe OS DU) for $archNorm..." -ForegroundColor Gray
     try {
         $duAll = @(Find-LatestCatalogUpdate -Query "Dynamic Update for Windows 10 Version $WindowsVersion for $archNorm-based Systems" -Label "Dynamic Update" -RequiredArch $archNorm -AllowDynamic -ReturnAll)
         $wanted = @{ "setupdu" = $null; "safeos" = $null }
@@ -197,23 +199,23 @@ if ($IncludeDynamic) {
         }
         foreach ($kind in @("setupdu", "safeos")) {
             $du = $wanted[$kind]
-            if (-not $du) { Write-Host "       [INFO] $kind для $archNorm у каталозі не знайдено — пропуск." -ForegroundColor Yellow; continue }
+            if (-not $du) { Write-Host "       [INFO] $kind for $archNorm not found in the catalog, skipping." -ForegroundColor Yellow; continue }
             $kindDir = Join-Path $TargetDir "dynamic\$kind"
             if (-not (Test-Path $kindDir)) { New-Item -ItemType Directory -Path $kindDir -Force | Out-Null }
-            Write-Host "       Знайдено [$kind]: $($du.Title)" -ForegroundColor Cyan
+            Write-Host "       Found [$kind]: $($du.Title)" -ForegroundColor Cyan
             foreach ($u in (Get-CatalogDownloadUrls -UpdateId $du.UpdateId)) {
                 $fileName = [System.IO.Path]::GetFileName(([Uri]$u).AbsolutePath)
                 $destPath = Join-Path $kindDir $fileName
-                if (Test-Path $destPath) { Write-Host "       [OK] Уже в кеші: $fileName" -ForegroundColor Green; continue }
+                if (Test-Path $destPath) { Write-Host "       [OK] Already in the cache: $fileName" -ForegroundColor Green; continue }
                 if ($CheckOnly) { Write-Host "       [CHECK] $u" -ForegroundColor Green; continue }
                 # Keep only the current package of this type in the folder
                 Get-ChildItem -Path $kindDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-                Write-Host "       -> Завантаження $fileName..." -ForegroundColor Gray
+                Write-Host "       -> Downloading $fileName..." -ForegroundColor Gray
                 Invoke-WebRequest -Uri $u -OutFile $destPath -UseBasicParsing -TimeoutSec 600
-                Write-Host "       [OK] Збережено: $destPath" -ForegroundColor Green
+                Write-Host "       [OK] Saved: $destPath" -ForegroundColor Green
             }
         }
     } catch {
-        Write-Host "       [УВАГА] Помилка пошуку Dynamic Update: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "       [WARNING] Dynamic Update search failed: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 }

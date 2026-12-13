@@ -18,7 +18,7 @@ $ErrorActionPreference = "Stop"
 # 1. Check administrator rights
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
-    Write-Host "[!] Потрібні права Адміністратора для DISM та монтування образів. Перезапуск..." -ForegroundColor Yellow
+    Write-Host "[!] Administrator rights are required for DISM and mounting images. Restarting..." -ForegroundColor Yellow
     if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
         Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" -Verb RunAs
     } else {
@@ -35,8 +35,8 @@ if ([string]::IsNullOrWhiteSpace($WorkDir)) {
     } else {
         "C:\my-w10-builder"
     }
-    Write-Host "Вкажіть робочу теку для компонентів, ISO та збірки" -ForegroundColor White
-    $customDir = (Read-Host "Шлях до теки (Enter = $defaultDir)").Trim().Trim('"').Trim("'")
+    Write-Host "Choose a work folder for the components, ISOs and the build" -ForegroundColor White
+    $customDir = (Read-Host "Folder path (Enter = $defaultDir)").Trim().Trim('"').Trim("'")
     $WorkDir = if ([string]::IsNullOrWhiteSpace($customDir)) { $defaultDir } else { $customDir }
 }
 
@@ -48,15 +48,15 @@ $Host.UI.RawUI.WindowTitle = "my-w10 Builder ($WorkDir)"
 
 Clear-Host
 Write-Host "=========================================================================" -ForegroundColor Cyan
-Write-Host "        ДИНАМІЧНИЙ КОНСТРУКТОР WINDOWS 10 IoT LTSC 2021 (my-w10)         " -ForegroundColor Green
+Write-Host "              DYNAMIC WINDOWS 10 IoT LTSC 2021 BUILDER (my-w10)          " -ForegroundColor Green
 Write-Host "=========================================================================" -ForegroundColor Cyan
-Write-Host "Робоча тека: $WorkDir" -ForegroundColor Gray
+Write-Host "Work folder: $WorkDir" -ForegroundColor Gray
 Write-Host ""
 
 # 3. Download / update components from GitHub (unless disabled, and only for a configured repo)
 $localHasScripts = Test-Path (Join-Path $WorkDir "scripts\fetch_updates.ps1")
 if (-not $SkipRepoSync -and -not [string]::IsNullOrWhiteSpace($GithubUser)) {
-    Write-Host "[1/5] Завантаження актуальних компонентів з GitHub ($GithubUser/$GithubRepo)..." -ForegroundColor Cyan
+    Write-Host "[1/5] Downloading current components from GitHub ($GithubUser/$GithubRepo)..." -ForegroundColor Cyan
     $zipUrl = "https://codeload.github.com/$GithubUser/$GithubRepo/zip/refs/heads/$GithubBranch"
     $tmpZip = Join-Path $env:TEMP "my-w10-$GithubBranch.zip"
     $tmpExtract = Join-Path $env:TEMP "my-w10-extract"
@@ -67,11 +67,11 @@ if (-not $SkipRepoSync -and -not [string]::IsNullOrWhiteSpace($GithubUser)) {
         $repoFolder = Get-ChildItem -Path $tmpExtract -Directory | Select-Object -First 1
         if ($repoFolder) {
             Copy-Item -Path (Join-Path $repoFolder.FullName "*") -Destination $WorkDir -Recurse -Force
-            Write-Host "    [OK] Компоненти оновлено з GitHub." -ForegroundColor Green
+            Write-Host "    [OK] Components updated from GitHub." -ForegroundColor Green
         }
     } catch {
         if ($localHasScripts) {
-            Write-Host "    [УВАГА] Не вдалося оновити з GitHub ($($_.Exception.Message)). Використовую локальні файли." -ForegroundColor Yellow
+            Write-Host "    [WARNING] Could not update from GitHub ($($_.Exception.Message)). Using the local files." -ForegroundColor Yellow
         } else {
             throw
         }
@@ -80,9 +80,9 @@ if (-not $SkipRepoSync -and -not [string]::IsNullOrWhiteSpace($GithubUser)) {
         Remove-Item $tmpExtract -Recurse -Force -ErrorAction SilentlyContinue
     }
 } elseif (-not $localHasScripts) {
-    throw "Не знайдено локальних скриптів у $WorkDir\scripts і не вказано GitHub користувача (-GithubUser)."
+    throw "No local scripts in $WorkDir\scripts and no GitHub user given (-GithubUser)."
 } else {
-    Write-Host "[1/5] Використовуються локальні компоненти в $WorkDir" -ForegroundColor Gray
+    Write-Host "[1/5] Using the local components in $WorkDir" -ForegroundColor Gray
 }
 
 # 4. Prepare the standard work folders and read the configuration
@@ -145,7 +145,7 @@ function Get-IsoArchitecture {
             }
         }
     } catch {
-        Write-Host "    [УВАГА] Не вдалося визначити архітектуру через DISM: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "    [WARNING] Could not detect the architecture with DISM: $($_.Exception.Message)" -ForegroundColor Yellow
     } finally {
         if ($mounted) {
             Dismount-DiskImage -ImagePath $IsoPath -ErrorAction SilentlyContinue | Out-Null
@@ -161,7 +161,7 @@ function Get-IsoArchitecture {
 
 # 5. Check the required tools (oscdimg.exe)
 Write-Host ""
-Write-Host "[2/5] Перевірка утиліт збирання..." -ForegroundColor Cyan
+Write-Host "[2/5] Checking the build tools..." -ForegroundColor Cyan
 $fetchToolsScript = Join-Path $WorkDir "scripts\fetch_tools.ps1"
 if (Test-Path $fetchToolsScript) {
     & $fetchToolsScript -WorkDir $WorkDir
@@ -169,7 +169,7 @@ if (Test-Path $fetchToolsScript) {
 
 # 6. Wait for the original ISO from the user
 Write-Host ""
-Write-Host "[3/5] Пошук оригінального ISO Windows 10 LTSC..." -ForegroundColor Cyan
+Write-Host "[3/5] Looking for the original Windows 10 LTSC ISO..." -ForegroundColor Cyan
 $inputIsoDir = Join-Path $WorkDir "input_iso"
 $isoFiles = @(Get-ChildItem -Path $inputIsoDir -Filter "*.iso" -ErrorAction SilentlyContinue | Sort-Object Name)
 $isoFile = $null
@@ -177,12 +177,12 @@ $isoFile = $null
 if ($isoFiles.Count -eq 1) {
     $isoFile = $isoFiles[0]
 } elseif ($isoFiles.Count -gt 1) {
-    Write-Host "    Знайдено кілька ISO-образів у ${inputIsoDir}:" -ForegroundColor White
+    Write-Host "    Several ISO images found in ${inputIsoDir}:" -ForegroundColor White
     for ($i = 0; $i -lt $isoFiles.Count; $i++) {
         $sizeGb = [math]::Round($isoFiles[$i].Length / 1GB, 2)
-        Write-Host ("      [{0}] {1} ({2} ГБ)" -f ($i + 1), $isoFiles[$i].Name, $sizeGb) -ForegroundColor Cyan
+        Write-Host ("      [{0}] {1} ({2} GB)" -f ($i + 1), $isoFiles[$i].Name, $sizeGb) -ForegroundColor Cyan
     }
-    $selRaw = (Read-Host "Оберіть номер образу (1-$($isoFiles.Count), Enter = 1)").Trim()
+    $selRaw = (Read-Host "Choose the image number (1-$($isoFiles.Count), Enter = 1)").Trim()
     $selIdx = 1
     if ($selRaw -match '^\d+$') {
         $parsed = [int]$selRaw
@@ -192,15 +192,15 @@ if ($isoFiles.Count -eq 1) {
 }
 
 while (-not $isoFile) {
-    Write-Host "    [!] У теці $inputIsoDir ще немає файлу *.iso!" -ForegroundColor Yellow
-    Write-Host "    Оберіть спосіб надати оригінальний ISO Windows 10 LTSC:" -ForegroundColor White
-    Write-Host "      [1] Обрати .iso файл через вікно вибору файлу (рекомендовано)" -ForegroundColor Green
-    Write-Host "      [2] Відкрити теку $inputIsoDir (покласти ISO або вставити шлях через Ctrl+V)" -ForegroundColor Cyan
-    Write-Host "      [3] Завантажити ISO за прямим посиланням (URL)" -ForegroundColor Cyan
-    Write-Host "      [4] Знайти оригінальний ISO за назвою або хешем у браузері" -ForegroundColor Yellow
-    Write-Host "      [Q] Вихід" -ForegroundColor Gray
+    Write-Host "    [!] There is no *.iso file in $inputIsoDir yet!" -ForegroundColor Yellow
+    Write-Host "    How do you want to provide the original Windows 10 LTSC ISO:" -ForegroundColor White
+    Write-Host "      [1] Pick the .iso file in a file dialog (recommended)" -ForegroundColor Green
+    Write-Host "      [2] Open the folder $inputIsoDir (put the ISO there or paste its path with Ctrl+V)" -ForegroundColor Cyan
+    Write-Host "      [3] Download the ISO from a direct link (URL)" -ForegroundColor Cyan
+    Write-Host "      [4] Search for the original ISO by name or hash in the browser" -ForegroundColor Yellow
+    Write-Host "      [Q] Exit" -ForegroundColor Gray
     Write-Host ""
-    Write-Host "    Підтримувані еталонні образи:" -ForegroundColor DarkGray
+    Write-Host "    Supported reference images:" -ForegroundColor DarkGray
     foreach ($ref in $refIsos) {
         Write-Host "      [$($ref.arch)] $($ref.fileName)" -ForegroundColor DarkGray
         if ($ref.sha256) { Write-Host "            SHA256: $($ref.sha256)" -ForegroundColor DarkGray }
@@ -208,14 +208,14 @@ while (-not $isoFile) {
         if ($ref.md5)    { Write-Host "            MD5   : $($ref.md5)" -ForegroundColor DarkGray }
     }
     Write-Host ""
-    $isoChoice = (Read-Host "Ваш вибір (1/2/3/4/Q)").Trim()
+    $isoChoice = (Read-Host "Your choice (1/2/3/4/Q)").Trim()
 
     if ($isoChoice -match '^(q|Q)$') {
-        Write-Host "Роботу скасовано користувачем." -ForegroundColor Yellow
+        Write-Host "Cancelled by the user." -ForegroundColor Yellow
         exit 0
     } elseif ($isoChoice -eq "4") {
         Write-Host ""
-        $archPick = (Read-Host "Яку архітектуру шукати? [1] x86  [2] x64 (Enter = x64)").Trim()
+        $archPick = (Read-Host "Which architecture to search for? [1] x86  [2] x64 (Enter = x64)").Trim()
         $targetRef = if ($archPick -eq "1") {
             $refIsos | Where-Object { $_.arch -eq "x86" } | Select-Object -First 1
         } else {
@@ -223,7 +223,7 @@ while (-not $isoFile) {
         }
         if (-not $targetRef) { $targetRef = $refIsos | Select-Object -First 1 }
 
-        Write-Host "    Відкриваю пошук в інтернеті для $($targetRef.fileName)..." -ForegroundColor Cyan
+        Write-Host "    Opening a web search for $($targetRef.fileName)..." -ForegroundColor Cyan
         try {
             if ($targetRef.sha256) {
                 Write-Host "    SHA256: $($targetRef.sha256)" -ForegroundColor Green
@@ -243,7 +243,7 @@ while (-not $isoFile) {
         } catch {}
         Write-Host ""
     } elseif ($isoChoice -eq "3") {
-        $isoUrl = (Read-Host "Вставте прямий URL на .iso").Trim('"').Trim("'")
+        $isoUrl = (Read-Host "Paste the direct URL of the .iso").Trim('"').Trim("'")
         if (-not [string]::IsNullOrWhiteSpace($isoUrl)) {
             try {
                 $uri = [Uri]$isoUrl
@@ -252,7 +252,7 @@ while (-not $isoFile) {
                     $dlName = "source_win10_ltsc.iso"
                 }
                 $dlDest = Join-Path $inputIsoDir $dlName
-                Write-Host "    -> Завантаження $dlName у $inputIsoDir..." -ForegroundColor Cyan
+                Write-Host "    -> Downloading $dlName to $inputIsoDir..." -ForegroundColor Cyan
                 if (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue) {
                     try {
                         Start-BitsTransfer -Source $isoUrl -Destination $dlDest -DisplayName "my-w10: $dlName" -ErrorAction Stop
@@ -267,27 +267,27 @@ while (-not $isoFile) {
                     break
                 }
             } catch {
-                Write-Host "    [ПОМИЛКА] Не вдалося завантажити ISO: $($_.Exception.Message)" -ForegroundColor Red
+                Write-Host "    [ERROR] Could not download the ISO: $($_.Exception.Message)" -ForegroundColor Red
             }
         }
     } elseif ($isoChoice -eq "2") {
         try { Start-Process explorer.exe -ArgumentList "`"$inputIsoDir`"" } catch {}
-        $manualPath = Read-Host "Покладіть ISO у теку та натисніть Enter (або вставте шлях через Ctrl+V)"
+        $manualPath = Read-Host "Put the ISO into the folder and press Enter (or paste its path with Ctrl+V)"
         if (-not [string]::IsNullOrWhiteSpace($manualPath)) {
             $manualPath = $manualPath.Trim().Trim('"').Trim("'")
             if (Test-Path $manualPath -PathType Leaf) {
                 $isoFile = Get-Item $manualPath
                 break
             } else {
-                Write-Host "    [УВАГА] Файл не знайдено: $manualPath" -ForegroundColor Yellow
+                Write-Host "    [WARNING] File not found: $manualPath" -ForegroundColor Yellow
             }
         }
     } else {
         try {
             Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
             $dlg = New-Object System.Windows.Forms.OpenFileDialog
-            $dlg.Title = "Оберіть оригінальний ISO-образ Windows 10 LTSC"
-            $dlg.Filter = "ISO образи (*.iso)|*.iso|Усі файли (*.*)|*.*"
+            $dlg.Title = "Select the original Windows 10 LTSC ISO image"
+            $dlg.Filter = "ISO images (*.iso)|*.iso|All files (*.*)|*.*"
             $dlg.InitialDirectory = $inputIsoDir
             $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
             $res = $dlg.ShowDialog($owner)
@@ -297,36 +297,36 @@ while (-not $isoFile) {
                 break
             }
         } catch {
-            Write-Host "    [УВАГА] Не вдалося відкрити вікно вибору файлу: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "    [WARNING] Could not open the file dialog: $($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
     $isoFile = Get-ChildItem -Path $inputIsoDir -Filter "*.iso" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
 }
 
-Write-Host "    [OK] Знайдено ISO: $($isoFile.FullName)" -ForegroundColor Green
-Write-Host "    -> Перевірка контрольної суми SHA256..." -ForegroundColor Gray
+Write-Host "    [OK] ISO found: $($isoFile.FullName)" -ForegroundColor Green
+Write-Host "    -> Checking the SHA256 checksum..." -ForegroundColor Gray
 $isoHash = (Get-FileHash -LiteralPath $isoFile.FullName -Algorithm SHA256).Hash
 $matchedRef = $refIsos | Where-Object { $_.sha256 -and ($_.sha256 -eq $isoHash) } | Select-Object -First 1
 if ($matchedRef) {
-    Write-Host "    [OK] SHA256 збігається з оригінальним MSDN ISO ($($matchedRef.fileName))!" -ForegroundColor Green
+    Write-Host "    [OK] SHA256 matches the original MSDN ISO ($($matchedRef.fileName))!" -ForegroundColor Green
 } else {
-    Write-Host "    [INFO] SHA256 образу: $isoHash" -ForegroundColor Yellow
+    Write-Host "    [INFO] Image SHA256: $isoHash" -ForegroundColor Yellow
 }
 
-Write-Host "    -> Визначення архітектури образу..." -ForegroundColor Gray
+Write-Host "    -> Detecting the image architecture..." -ForegroundColor Gray
 $targetArch = if ($cfgArch -in @("x86", "x64")) {
     $cfgArch
 } else {
     Get-IsoArchitecture -IsoPath $isoFile.FullName -FallbackArch $cfgArch
 }
-Write-Host "    [OK] Цільова архітектура: $targetArch" -ForegroundColor Green
+Write-Host "    [OK] Target architecture: $targetArch" -ForegroundColor Green
 
 Write-Host ""
-Write-Host "Оберіть режим збирання:" -ForegroundColor White
-Write-Host "  [1] Повний інсталяційний ISO Windows 10 IoT LTSC (за замовчуванням)" -ForegroundColor Green
-Write-Host "  [2] Лише компактний WinPE ISO (універсальний інсталятор з .iso)" -ForegroundColor Cyan
-Write-Host "  [3] Обидва (Windows 10 IoT LTSC ISO + WinPE ISO)" -ForegroundColor Yellow
-$buildMode = (Read-Host "Ваш вибір (1/2/3, Enter = 1)").Trim()
+Write-Host "Choose what to build:" -ForegroundColor White
+Write-Host "  [1] Full Windows 10 IoT LTSC installation ISO (default)" -ForegroundColor Green
+Write-Host "  [2] Compact WinPE ISO only (universal installer from an .iso)" -ForegroundColor Cyan
+Write-Host "  [3] Both (Windows 10 IoT LTSC ISO + WinPE ISO)" -ForegroundColor Yellow
+$buildMode = (Read-Host "Your choice (1/2/3, Enter = 1)").Trim()
 if ($buildMode -notin @("1", "2", "3")) { $buildMode = "1" }
 
 $winpeScript = Join-Path $WorkDir "scripts\build_winpe.ps1"
@@ -349,18 +349,18 @@ $workLetter = (Resolve-Path $WorkDir).Path.Substring(0, 1)
 $workMedia = Get-VolumeMedia $workLetter
 if ($workMedia -in @("HDD", "USB")) {
     Write-Host ""
-    Write-Host "    [УВАГА] Робоча тека $WorkDir на повільному диску ($workMedia): обробка образу DISM займе години." -ForegroundColor Yellow
+    Write-Host "    [WARNING] The work folder $WorkDir is on a slow disk ($workMedia): DISM image servicing will take hours." -ForegroundColor Yellow
     $ssdVols = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq "Fixed" -and $_.SizeRemaining -gt 30GB } |
         Where-Object { (Get-VolumeMedia ([string]$_.DriveLetter)) -eq "SSD" } | Sort-Object SizeRemaining -Descending)
     if ($ssdVols.Count -gt 0) {
-        Write-Host "    SSD з вільним місцем для тимчасових файлів (work, mount):" -ForegroundColor Gray
-        $ssdVols | ForEach-Object { Write-Host ("      {0}:  {1} ГБ вільно" -f $_.DriveLetter, [math]::Round($_.SizeRemaining / 1GB)) -ForegroundColor Gray }
+        Write-Host "    SSDs with free space for the temporary files (work, mount):" -ForegroundColor Gray
+        $ssdVols | ForEach-Object { Write-Host ("      {0}:  {1} GB free" -f $_.DriveLetter, [math]::Round($_.SizeRemaining / 1GB)) -ForegroundColor Gray }
         $defScratch = "$($ssdVols[0].DriveLetter):\my-w10-scratch"
-        $ans = (Read-Host "    Тимчасова тека на SSD (Enter = $defScratch, N = лишити на $workLetter`:)").Trim()
+        $ans = (Read-Host "    Temporary folder on an SSD (Enter = $defScratch, N = keep on $workLetter`:)").Trim()
         if ($ans -notin @("N", "n", "Н", "н")) { $scratchDir = if ($ans) { $ans.Trim('"') } else { $defScratch } }
-        if ($scratchDir) { Write-Host "    [OK] Тимчасові файли: $scratchDir (кеш оновлень і готовий ISO лишаються в $WorkDir)" -ForegroundColor Green }
+        if ($scratchDir) { Write-Host "    [OK] Temporary files: $scratchDir (the update cache and the finished ISO stay in $WorkDir)" -ForegroundColor Green }
     } else {
-        Write-Host "    SSD з понад 30 ГБ вільного місця не знайдено — збирання буде повільним." -ForegroundColor Yellow
+        Write-Host "    No SSD with more than 30 GB free found: the build will be slow." -ForegroundColor Yellow
     }
 }
 $scratchArgs = @{}
@@ -370,28 +370,32 @@ if ($buildMode -in @("1", "3")) {
     # 7. Run the ISO build pipeline.
     #    The pipeline downloads the updates (LCU+SSU, .NET 4.8.1, .NET CU) itself, only AFTER reading the architecture from install.wim.
     Write-Host ""
-    Write-Host "[4/5] Запуск конвеєра обробки ISO (оновлення завантажаться після перевірки архітектури install.wim)..." -ForegroundColor Cyan
+    Write-Host "[4/5] Starting the ISO pipeline (updates are downloaded after the install.wim architecture is checked)..." -ForegroundColor Cyan
     $pipelineScript = Join-Path $WorkDir "scripts\build_pipeline.ps1"
     if (Test-Path $pipelineScript) {
         & $pipelineScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch @scratchArgs
     } else {
-        Write-Host "    [INFO] Скрипт build_pipeline.ps1 ще не додано (Етап 3)." -ForegroundColor Yellow
+        Write-Host "    [INFO] build_pipeline.ps1 not found." -ForegroundColor Yellow
     }
 }
 
 if ($buildMode -in @("2", "3")) {
     Write-Host ""
-    Write-Host "[WinPE] Збирання компактного WinPE ISO ($targetArch)..." -ForegroundColor Cyan
-    Write-Host "  Завантажувач UEFI для Secure Boot:" -ForegroundColor White
-    Write-Host "  [1] Стандартний, підпис 2011 (за замовчуванням: старі та більшість нових ПК)" -ForegroundColor Green
-    Write-Host "  [2] Підпис 2023: для ПК, де завантажувач 2011 відкликано або довіряють лише сертифікату 2023." -ForegroundColor Cyan
-    Write-Host "      Додає LCU у WinPE (довше). З увімкненим Secure Boot НЕ стартує на ПК без сертифіката 2023." -ForegroundColor DarkGray
-    $sbChoice = (Read-Host "Ваш вибір (1/2, Enter = 1)").Trim()
+    Write-Host "[WinPE] Building the compact WinPE ISO ($targetArch)..." -ForegroundColor Cyan
     $peArgs = $scratchArgs.Clone()
+    # Secure Boot matters only for 64-bit UEFI: x86 WinPE boots in Legacy BIOS (or rare 32-bit UEFI tablets)
+    $sbChoice = "1"
+    if ($targetArch -eq "x64") {
+        Write-Host "  UEFI boot manager for Secure Boot:" -ForegroundColor White
+        Write-Host "  [1] Standard, 2011 signature (default: old and most new PCs)" -ForegroundColor Green
+        Write-Host "  [2] 2023 signature: for PCs where the 2011 boot manager is revoked or only the 2023 certificate is trusted." -ForegroundColor Cyan
+        Write-Host "      Adds the LCU to WinPE (slower). With Secure Boot on it does NOT start on PCs without the 2023 certificate." -ForegroundColor DarkGray
+        $sbChoice = (Read-Host "Your choice (1/2, Enter = 1)").Trim()
+    }
     if ($sbChoice -eq "2") { $peArgs["SecureBoot2023"] = $true }
     if (Test-Path $winpeScript) {
         & $winpeScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch @peArgs
     } else {
-        Write-Host "    [ПОМИЛКА] Скрипт build_winpe.ps1 не знайдено!" -ForegroundColor Red
+        Write-Host "    [ERROR] build_winpe.ps1 not found!" -ForegroundColor Red
     }
 }

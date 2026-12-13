@@ -9,7 +9,7 @@
 # 1. Check administrator rights and self-elevate
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
-    Write-Host "[!] Запуск вимагає прав Адміністратора. Запитуємо підвищення..." -ForegroundColor Yellow
+    Write-Host "[!] Administrator rights are required. Requesting elevation..." -ForegroundColor Yellow
     Start-Process powershell.exe -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"") -Verb RunAs
     exit
 }
@@ -144,7 +144,7 @@ function Refresh-SystemPath {
 $is64Bit = [Environment]::Is64BitOperatingSystem
 $sysArch = if ($is64Bit) { "x64" } else { "x86" }
 
-$Host.UI.RawUI.WindowTitle = "Налаштування та оптимізація Windows 10 LTSC ($sysArch)"
+$Host.UI.RawUI.WindowTitle = "Windows 10 LTSC setup and optimization ($sysArch)"
 
 # Initial system scan
 $status7z       = Test-Installed-7Zip
@@ -156,14 +156,14 @@ $statusWinget   = Test-Installed-WinGet
 $statusWpd      = Test-Installed-WPD
 
 function Get-StatusLabel([bool]$installed) {
-    if ($installed) { return "[ВЖЕ ВСТАНОВЛЕНО]" } else { "[ВІДСУТНІЙ]" }
+    if ($installed) { return "[INSTALLED]" } else { "[MISSING]" }
 }
 
 Clear-Host
 Write-Host "=========================================================================" -ForegroundColor Cyan
-Write-Host "      НАЛАШТУВАННЯ ТА ОПТИМІЗАЦІЯ WINDOWS 10 LTSC 2021 ($sysArch)" -ForegroundColor Green
+Write-Host "      WINDOWS 10 LTSC 2021 SETUP AND OPTIMIZATION ($sysArch)" -ForegroundColor Green
 Write-Host "=========================================================================" -ForegroundColor Cyan
-Write-Host "Поточний стан компонентів (для всіх користувачів):" -ForegroundColor White
+Write-Host "Current component status (for all users):" -ForegroundColor White
 Write-Host " - WinGet          : $(Get-StatusLabel $statusWinget)" -ForegroundColor $(if ($statusWinget) { "Green" } else { "DarkGray" })
 Write-Host " - 7-Zip           : $(Get-StatusLabel $status7z)" -ForegroundColor $(if ($status7z) { "Green" } else { "DarkGray" })
 Write-Host " - Mozilla Firefox : $(Get-StatusLabel $statusFirefox)" -ForegroundColor $(if ($statusFirefox) { "Green" } else { "DarkGray" })
@@ -173,15 +173,15 @@ Write-Host " - Windows Terminal: $(Get-StatusLabel $statusTerminal)" -Foreground
 Write-Host " - WPD (Privacy)   : $(Get-StatusLabel $statusWpd)" -ForegroundColor $(if ($statusWpd) { "Green" } else { "DarkGray" })
 Write-Host "=========================================================================" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "Оберіть режим роботи:" -ForegroundColor White
-Write-Host " [1] Авто-налаштування (оптимізація, драйвери, WinGet, середовища, Terminal; Office та програми — на вибір)" -ForegroundColor Yellow
-Write-Host " [2] Інтерактивний вибір (налаштувати кожен пункт вручну)" -ForegroundColor Gray
-Write-Host " [3] Тільки оптимізація для слабких ПК (без встановлення софту)" -ForegroundColor Gray
-Write-Host " [4] Тільки встановлення WinGet (+ компоненти Store: VCLibs, UI.Xaml, WindowsAppRuntime)" -ForegroundColor Gray
-Write-Host " [5] Повністю видалити WinGet та всі його компоненти (Terminal не чіпає)" -ForegroundColor Gray
+Write-Host "Choose a mode:" -ForegroundColor White
+Write-Host " [1] Automatic setup (optimization, drivers, WinGet, runtimes, Terminal; Office and apps optional)" -ForegroundColor Yellow
+Write-Host " [2] Interactive (choose every item yourself)" -ForegroundColor Gray
+Write-Host " [3] Only optimization for low-end PCs (no software installed)" -ForegroundColor Gray
+Write-Host " [4] Only install WinGet (+ Store components: VCLibs, UI.Xaml, WindowsAppRuntime)" -ForegroundColor Gray
+Write-Host " [5] Completely remove WinGet and all its components (Terminal is kept)" -ForegroundColor Gray
 Write-Host ""
 
-$modeChoice = Read-Host "Введіть номер режиму [1, 2, 3, 4 або 5] (За замовчуванням: 1)"
+$modeChoice = Read-Host "Enter the mode number [1, 2, 3, 4 or 5] (default: 1)"
 if ([string]::IsNullOrWhiteSpace($modeChoice)) { $modeChoice = "1" }
 $modeChoice = $modeChoice.Trim()
 
@@ -212,10 +212,10 @@ $doWuDrivers   = $false
 
 # Light replacements for apps LTSC lacks (interactive mode only)
 $lightApps = @(
-    @{ Id = "IrfanSkiljan.IrfanView"; Name = "IrfanView (перегляд зображень замість «Фотографій»)" },
-    @{ Id = "clsid2.mpc-hc";          Name = "MPC-HC (відеоплеєр з апаратним декодуванням)" },
-    @{ Id = "voidtools.Everything";   Name = "Everything (миттєвий пошук файлів без важкого індексу)" },
-    @{ Id = "Notepad++.Notepad++";    Name = "Notepad++ (текстовий редактор)" }
+    @{ Id = "IrfanSkiljan.IrfanView"; Name = "IrfanView (image viewer instead of Photos)" },
+    @{ Id = "clsid2.mpc-hc";          Name = "MPC-HC (video player with hardware decoding)" },
+    @{ Id = "voidtools.Everything";   Name = "Everything (instant file search without a heavy index)" },
+    @{ Id = "Notepad++.Notepad++";    Name = "Notepad++ (text editor)" }
 )
 
 if ($modeChoice -eq "1") {
@@ -228,14 +228,14 @@ if ($modeChoice -eq "1") {
 
     # Optional apps: never installed silently, each one is offered (already installed ones are skipped)
     Write-Host ""
-    Write-Host "--- Додаткові програми (необов'язкові) ---" -ForegroundColor Cyan
-    if (-not $statusOffice)  { $doOffice  = Ask-User "Встановити Microsoft Office LTSC 2024 Professional Plus (UA)?" $false }
-    if (-not $statusPdf)     { $doPdf     = Ask-User "Встановити PDF Viewer?" $true }
-    if (-not $status7z)      { $do7zip    = Ask-User "Встановити 7-Zip?" $true }
-    if (-not $statusFirefox) { $doFirefox = Ask-User "Встановити Mozilla Firefox?" $true }
-    if (-not $statusWpd)     { $doWpd     = Ask-User "Встановити WPD (Windows Privacy Dashboard)?" $false }
+    Write-Host "--- Additional apps (optional) ---" -ForegroundColor Cyan
+    if (-not $statusOffice)  { $doOffice  = Ask-User "Install Microsoft Office LTSC 2024 Professional Plus (UA)?" $false }
+    if (-not $statusPdf)     { $doPdf     = Ask-User "Install a PDF viewer?" $true }
+    if (-not $status7z)      { $do7zip    = Ask-User "Install 7-Zip?" $true }
+    if (-not $statusFirefox) { $doFirefox = Ask-User "Install Mozilla Firefox?" $true }
+    if (-not $statusWpd)     { $doWpd     = Ask-User "Install WPD (Windows Privacy Dashboard)?" $false }
     foreach ($la in $lightApps) {
-        if (Ask-User "Встановити $($la.Name)?" $false) { $doLightApps += $la }
+        if (Ask-User "Install $($la.Name)?" $false) { $doLightApps += $la }
     }
 } elseif ($modeChoice -eq "3") {
     $doOptimize  = $true
@@ -251,44 +251,44 @@ if ($modeChoice -eq "1") {
     $doCleanWinget = $true
 } else {
     Write-Host ""
-    Write-Host "--- Інтерактивне налаштування кожного компонента ---" -ForegroundColor Cyan
-    $doOptimize  = Ask-User "1. Застосувати оптимізації під це залізо (SSD/HDD, ОЗП, живлення, Compact OS, Edge, VisualFX)?" $true
+    Write-Host "--- Interactive setup of each component ---" -ForegroundColor Cyan
+    $doOptimize  = Ask-User "1. Apply optimizations for this hardware (SSD/HDD, RAM, power, Compact OS, Edge, VisualFX)?" $true
 
-    $doWinget    = Ask-User "2. Встановити WinGet (потрібен для встановлення Terminal і програм)? $(Get-StatusLabel $statusWinget)" (-not $statusWinget)
+    $doWinget    = Ask-User "2. Install WinGet (needed to install Terminal and apps)? $(Get-StatusLabel $statusWinget)" (-not $statusWinget)
 
-    $doRuntimes  = Ask-User "2a. Встановити середовища виконання (VC++ 2015-2022, .NET 10, WebView2, DirectX, PowerShell 7)?" $true
+    $doRuntimes  = Ask-User "2a. Install runtimes (VC++ 2015-2022, .NET 10, WebView2, DirectX, PowerShell 7)?" $true
 
     $defTerm = (-not $statusTerminal)
-    $doTerminal  = Ask-User "3. Встановити Windows Terminal? $(Get-StatusLabel $statusTerminal)" $defTerm
+    $doTerminal  = Ask-User "3. Install Windows Terminal? $(Get-StatusLabel $statusTerminal)" $defTerm
 
     $defOffice = (-not $statusOffice)
-    $doOffice    = Ask-User "4. Встановити Microsoft Office LTSC 2024 Professional Plus (UA)? $(Get-StatusLabel $statusOffice)" $false
+    $doOffice    = Ask-User "4. Install Microsoft Office LTSC 2024 Professional Plus (UA)? $(Get-StatusLabel $statusOffice)" $false
 
     $defPdf = (-not $statusPdf)
-    $doPdf       = Ask-User "5. Встановити PDF Viewer? $(Get-StatusLabel $statusPdf)" $defPdf
+    $doPdf       = Ask-User "5. Install a PDF viewer? $(Get-StatusLabel $statusPdf)" $defPdf
 
     $def7z = (-not $status7z)
-    $do7zip      = Ask-User "6. Встановити 7-Zip? $(Get-StatusLabel $status7z)" $def7z
+    $do7zip      = Ask-User "6. Install 7-Zip? $(Get-StatusLabel $status7z)" $def7z
 
     $defFf = (-not $statusFirefox)
-    $doFirefox   = Ask-User "7. Встановити Mozilla Firefox? $(Get-StatusLabel $statusFirefox)" $defFf
+    $doFirefox   = Ask-User "7. Install Mozilla Firefox? $(Get-StatusLabel $statusFirefox)" $defFf
 
     $defWpd = (-not $statusWpd)
-    $doWpd       = Ask-User "8. Встановити WPD (Windows Privacy Dashboard — телеметрія та компоненти)? $(Get-StatusLabel $statusWpd)" $defWpd
+    $doWpd       = Ask-User "8. Install WPD (Windows Privacy Dashboard: telemetry and components)? $(Get-StatusLabel $statusWpd)" $defWpd
 
-    Write-Host "8a. Легкі програми замість відсутніх у LTSC (через WinGet):" -ForegroundColor Cyan
+    Write-Host "8a. Light apps instead of the ones LTSC lacks (through WinGet):" -ForegroundColor Cyan
     foreach ($la in $lightApps) {
         if (Ask-User "    - $($la.Name)?" $true) { $doLightApps += $la }
     }
 
-    $doWuDrivers = Ask-User "9a. Знайти й встановити відсутні драйвери через Windows Update зараз?" $true
+    $doWuDrivers = Ask-User "9a. Find and install missing drivers from Windows Update now?" $true
 
-    $doTelemetry = Ask-User "9. Повністю вимкнути телеметрію та фонове стеження?" $true
+    $doTelemetry = Ask-User "9. Turn off telemetry and background tracking completely?" $true
 }
 
 Write-Host ""
 Write-Host "=========================================================================" -ForegroundColor Cyan
-Write-Host "                       ПОЧАТОК ВИКОНАННЯ" -ForegroundColor Green
+Write-Host "                          STARTING" -ForegroundColor Green
 Write-Host "=========================================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -296,29 +296,29 @@ Write-Host ""
 # 1. Enable .NET Framework 3.5
 # -------------------------------------------------------------------------
 if ($doNetFx3) {
-    Write-Host "[1] Перевірка .NET Framework 3.5..." -ForegroundColor Cyan
+    Write-Host "[1] Checking .NET Framework 3.5..." -ForegroundColor Cyan
     try {
         $net35 = Get-WindowsOptionalFeature -Online -FeatureName "NetFx3" -ErrorAction SilentlyContinue
         if ($net35.State -eq "Enabled") {
-            Write-Host "    [OK] .NET Framework 3.5 вже активовано в системі." -ForegroundColor Green
+            Write-Host "    [OK] .NET Framework 3.5 is already enabled." -ForegroundColor Green
         } else {
             # Source: sources\sxs of the installation ISO/stick (if attached), otherwise Windows Update
             $sxs = Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue |
                 ForEach-Object { Join-Path $_.Root "sources\sxs" } |
                 Where-Object { Test-Path (Join-Path $_ "*netfx3*.cab") } | Select-Object -First 1
             if ($sxs) {
-                Write-Host "    -> Активація .NET Framework 3.5 з $sxs..." -ForegroundColor Gray
+                Write-Host "    -> Enabling .NET Framework 3.5 from $sxs..." -ForegroundColor Gray
                 Enable-WindowsOptionalFeature -Online -FeatureName "NetFx3" -All -NoRestart -Source $sxs -LimitAccess -ErrorAction Stop | Out-Null
             } else {
-                Write-Host "    -> Активація .NET Framework 3.5 через Windows Update..." -ForegroundColor Gray
+                Write-Host "    -> Enabling .NET Framework 3.5 through Windows Update..." -ForegroundColor Gray
                 Enable-WindowsOptionalFeature -Online -FeatureName "NetFx3" -All -NoRestart -ErrorAction Stop | Out-Null
             }
-            Write-Host "    [OK] .NET Framework 3.5 успішно активовано." -ForegroundColor Green
+            Write-Host "    [OK] .NET Framework 3.5 enabled." -ForegroundColor Green
         }
     } catch {
-        Write-Host "    [УВАГА] Enable-WindowsOptionalFeature: $($_.Exception.Message). Пробую DISM..." -ForegroundColor Yellow
+        Write-Host "    [WARNING] Enable-WindowsOptionalFeature: $($_.Exception.Message). Trying DISM..." -ForegroundColor Yellow
         & dism.exe /online /enable-feature /featurename:NetFx3 /all /norestart
-        if ($LASTEXITCODE -notin @(0, 3010)) { Write-Host "    [УВАГА] .NET 3.5 не активовано (код $LASTEXITCODE)." -ForegroundColor Yellow }
+        if ($LASTEXITCODE -notin @(0, 3010)) { Write-Host "    [WARNING] .NET 3.5 is not enabled (code $LASTEXITCODE)." -ForegroundColor Yellow }
     }
 }
 
@@ -344,7 +344,7 @@ function Set-FirefoxYouTubeH264 {
 
         $jsonStr = $jsonObj | ConvertTo-Json -Depth 6
         [System.IO.File]::WriteAllText($polFile, $jsonStr, [System.Text.Encoding]::UTF8)
-        Write-Host "    [OK] Для Firefox застосовано легкий кодек H.264 для YouTube (вимкнено AV1/VP9)." -ForegroundColor Green
+        Write-Host "    [OK] Firefox uses the light H.264 codec for YouTube (AV1/VP9 off)." -ForegroundColor Green
     }
 }
 
@@ -355,24 +355,24 @@ function Set-FirefoxYouTubeH264 {
 # (if a third-party tweaker disabled it) and search for and install missing drivers right away through the Windows Update Agent.
 # -------------------------------------------------------------------------
 if ($doWuDrivers) {
-    Write-Host "[1b] Драйвери через Windows Update..." -ForegroundColor Cyan
+    Write-Host "[1b] Drivers from Windows Update..." -ForegroundColor Cyan
     Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching" -Name "SearchOrderConfig" -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
     foreach ($p in "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate", "HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Update") {
         Remove-ItemProperty -Path $p -Name "ExcludeWUDriversInQualityUpdate" -ErrorAction SilentlyContinue
     }
     Remove-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DriverSearching" -Name "DontSearchWindowsUpdate" -ErrorAction SilentlyContinue
     if (-not (Test-Connection -ComputerName "www.msftconnecttest.com" -Count 1 -Quiet -ErrorAction SilentlyContinue)) {
-        Write-Host "    [УВАГА] Немає інтернету — драйвери поставить Windows Update пізніше, коли з'явиться мережа." -ForegroundColor Yellow
+        Write-Host "    [WARNING] No internet: Windows Update will install the drivers later, once the network is up." -ForegroundColor Yellow
     } else {
         try {
             $session = New-Object -ComObject Microsoft.Update.Session
             $session.ClientApplicationID = "my-w10 post_install"
             $searcher = $session.CreateUpdateSearcher()
             $searcher.ServerSelection = 2   # ssWindowsUpdate: drivers are on Windows Update only, not in WSUS by default
-            Write-Host "    -> Пошук драйверів для пристроїв (до кількох хвилин)..." -ForegroundColor Gray
+            Write-Host "    -> Searching drivers for devices (up to a few minutes)..." -ForegroundColor Gray
             $res = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
             if ($res.Updates.Count -eq 0) {
-                Write-Host "    [OK] Усі пристрої вже мають актуальні драйвери з Windows Update." -ForegroundColor Green
+                Write-Host "    [OK] All devices already have current drivers from Windows Update." -ForegroundColor Green
             } else {
                 $coll = New-Object -ComObject Microsoft.Update.UpdateColl
                 foreach ($u in $res.Updates) {
@@ -385,10 +385,10 @@ if ($doWuDrivers) {
                 $r = $inst.Install()
                 $okCount = 0
                 for ($i = 0; $i -lt $coll.Count; $i++) { if ($r.GetUpdateResult($i).ResultCode -in 2, 3) { $okCount++ } }
-                Write-Host "    [OK] Встановлено драйверів: $okCount з $($coll.Count)$(if ($r.RebootRequired) { ' (потрібне перезавантаження)' })" -ForegroundColor Green
+                Write-Host "    [OK] Drivers installed: $okCount of $($coll.Count)$(if ($r.RebootRequired) { ' (restart required)' })" -ForegroundColor Green
             }
         } catch {
-            Write-Host "    [УВАГА] Пошук драйверів не вдався: $($_.Exception.Message). Windows Update поставить їх пізніше." -ForegroundColor Yellow
+            Write-Host "    [WARNING] Driver search failed: $($_.Exception.Message). Windows Update will install them later." -ForegroundColor Yellow
         }
     }
     Write-Host ""
@@ -398,11 +398,11 @@ if ($doWuDrivers) {
 # 2. Optimizations for low-end PCs
 # -------------------------------------------------------------------------
 if ($doOptimize) {
-    Write-Host "[2] Оптимізація системи для слабких ПК..." -ForegroundColor Cyan
+    Write-Host "[2] Optimizing the system for low-end PCs..." -ForegroundColor Cyan
     
     # 0. Hardware: system disk type, RAM size, size of C:, laptop or desktop
     $sysDiskIsSsd = $false
-    $sysDiskLabel = "невідомо"
+    $sysDiskLabel = "unknown"
     try {
         $sysPart = Get-Partition -DriveLetter $env:SystemDrive.TrimEnd(':') -ErrorAction Stop
         $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { $_.DeviceId -eq [string]$sysPart.DiskNumber } | Select-Object -First 1
@@ -415,15 +415,15 @@ if ($doOptimize) {
     $ramGB  = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
     $sysGB  = [math]::Round((Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$env:SystemDrive'").Size / 1GB)
     $isLaptop = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
-    Write-Host "    [INFO] Диск $env:SystemDrive : $sysDiskLabel, $sysGB ГБ; ОЗП: $ramGB ГБ; $(if ($isLaptop) { 'ноутбук' } else { 'настільний ПК' })" -ForegroundColor DarkGray
+    Write-Host "    [INFO] Disk $env:SystemDrive : $sysDiskLabel, $sysGB GB; RAM: $ramGB GB; $(if ($isLaptop) { 'laptop' } else { 'desktop' })" -ForegroundColor DarkGray
 
     # 1. SysMain: speeds up app launch on HDD, so disable it on SSD only
     if ($sysDiskIsSsd) {
-        Write-Host "    -> SSD: вимкнення SysMain (Superfetch)..." -ForegroundColor Gray
+        Write-Host "    -> SSD: turning off SysMain (Superfetch)..." -ForegroundColor Gray
         Stop-Service "SysMain" -Force -ErrorAction SilentlyContinue
         Set-Service "SysMain" -StartupType Disabled -ErrorAction SilentlyContinue
     } else {
-        Write-Host "    -> HDD: SysMain лишається увімкненим (прискорює запуск програм)..." -ForegroundColor Gray
+        Write-Host "    -> HDD: SysMain stays on (speeds up app start)..." -ForegroundColor Gray
         Set-Service "SysMain" -StartupType Automatic -ErrorAction SilentlyContinue
         Start-Service "SysMain" -ErrorAction SilentlyContinue
     }
@@ -431,24 +431,24 @@ if ($doOptimize) {
     # 2. Memory compression: reduces paging with little RAM, so disable it only from 16 GB
     try {
         if ($ramGB -ge 15) {   # 16 GB is reported as ~15.9
-            Write-Host "    -> ОЗП $ramGB ГБ: вимкнення стиснення пам'яті..." -ForegroundColor Gray
+            Write-Host "    -> RAM $ramGB GB: turning off memory compression..." -ForegroundColor Gray
             Disable-MMAgent -MemoryCompression -ErrorAction Stop | Out-Null
         } else {
-            Write-Host "    -> ОЗП $ramGB ГБ: стиснення пам'яті лишається увімкненим (менше звернень до диска)..." -ForegroundColor Gray
+            Write-Host "    -> RAM $ramGB GB: memory compression stays on (fewer disk reads)..." -ForegroundColor Gray
             Enable-MMAgent -MemoryCompression -ErrorAction Stop | Out-Null
         }
     } catch {}
 
     # 3. NTFS LastAccess
-    Write-Host "    -> Оптимізація операцій введення/виведення диска..." -ForegroundColor Gray
+    Write-Host "    -> Optimizing disk I/O..." -ForegroundColor Gray
     & fsutil behavior set disablelastaccess 1 | Out-Null
 
     # 4. Hibernation: off on SSD (disk space); on HDD keep a reduced file for fast startup
     if ($sysDiskIsSsd) {
-        Write-Host "    -> SSD: вимкнення гібернації (видалення hiberfil.sys)..." -ForegroundColor Gray
+        Write-Host "    -> SSD: turning off hibernation (removing hiberfil.sys)..." -ForegroundColor Gray
         & powercfg /h off | Out-Null
     } else {
-        Write-Host "    -> HDD: зменшена гібернація (швидкий запуск без повного hiberfil.sys)..." -ForegroundColor Gray
+        Write-Host "    -> HDD: reduced hibernation (fast startup without a full hiberfil.sys)..." -ForegroundColor Gray
         & powercfg /h on | Out-Null
         & powercfg /h /type reduced | Out-Null
     }
@@ -457,10 +457,10 @@ if ($doOptimize) {
     $highPerf = "8c5e7fda-e8bf-4a96-9a85-cf5a1d6d1d1c"
     $balanced = "381b4222-f694-41f0-9685-ff5bb260df2e"
     if ($isLaptop) {
-        Write-Host "    -> Ноутбук: схема живлення «Збалансована»..." -ForegroundColor Gray
+        Write-Host "    -> Laptop: Balanced power plan..." -ForegroundColor Gray
         & powercfg /setactive $balanced | Out-Null
     } else {
-        Write-Host "    -> Настільний ПК: схема живлення «Висока продуктивність»..." -ForegroundColor Gray
+        Write-Host "    -> Desktop: High performance power plan..." -ForegroundColor Gray
         & powercfg /setactive $highPerf 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) {
             & powercfg /duplicatescheme $highPerf $highPerf 2>$null | Out-Null
@@ -470,7 +470,7 @@ if ($doOptimize) {
 
     # 4b. Compact OS on small disks (up to 64 GB): frees 2-3 GB and reduces reads on HDD/eMMC
     if ($sysGB -gt 0 -and $sysGB -le 64) {
-        Write-Host "    -> Диск $sysGB ГБ: стиснення системних файлів (Compact OS, кілька хвилин)..." -ForegroundColor Gray
+        Write-Host "    -> Disk $sysGB GB: compressing system files (Compact OS, a few minutes)..." -ForegroundColor Gray
         & compact.exe /compactos:always | Out-Null
     }
 
@@ -479,7 +479,7 @@ if ($doOptimize) {
     if (-not (Test-Path $edgePol)) { New-Item -Path $edgePol -Force | Out-Null }
     Set-ItemProperty -Path $edgePol -Name "StartupBoostEnabled"   -Value 0 -Type DWord -Force | Out-Null
     Set-ItemProperty -Path $edgePol -Name "BackgroundModeEnabled" -Value 0 -Type DWord -Force | Out-Null
-    Write-Host "    -> Edge: вимкнено Startup Boost і фонову роботу після закриття." -ForegroundColor Gray
+    Write-Host "    -> Edge: Startup Boost and running in the background after closing turned off." -ForegroundColor Gray
 
     # 5. Visual Effects
     Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name "EnableTransparency" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
@@ -493,7 +493,7 @@ if ($doOptimize) {
     Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR" -Name "AllowGameDVR" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
 
     # 7. Enable Windows automatic updates and updates for other Microsoft products (Microsoft Update)
-    Write-Host "    -> Увімкнення автооновлення Windows та Microsoft Update..." -ForegroundColor Gray
+    Write-Host "    -> Turning on automatic Windows Update and Microsoft Update..." -ForegroundColor Gray
     try {
         foreach ($wuSvc in @("wuauserv", "UsoSvc")) {
             Set-Service -Name $wuSvc -StartupType Automatic -ErrorAction SilentlyContinue
@@ -520,11 +520,11 @@ if ($doOptimize) {
             Start-Process "$env:SystemRoot\System32\UsoClient.exe" -ArgumentList "StartScan" -WindowStyle Hidden -ErrorAction SilentlyContinue
         }
     } catch {
-        Write-Host "    [УВАГА] Не вдалося повністю зареєструвати Microsoft Update: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "    [WARNING] Could not fully register Microsoft Update: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 
     # 8. Desktop icons: "This PC" and the user folder (for all users)
-    Write-Host "    -> Додавання значків 'Мій комп'ютер' та 'Мої файли' на Робочий стіл..." -ForegroundColor Gray
+    Write-Host "    -> Adding the This PC and user files icons to the desktop..." -ForegroundColor Gray
     function Set-DesktopSystemIcons([string]$HivePath) {
         foreach ($sub in @("NewStartPanel", "ClassicStartMenu")) {
             $iconKey = "$HivePath\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\$sub"
@@ -545,7 +545,7 @@ if ($doOptimize) {
     }
 
     # 10. Tune svchost.exe to the RAM size (fewer background processes, less RAM)
-    Write-Host "    -> Налаштування SvcHostSplitThresholdInKB під обсяг ОЗП..." -ForegroundColor Gray
+    Write-Host "    -> Setting SvcHostSplitThresholdInKB for the amount of RAM..." -ForegroundColor Gray
     try {
         $ramSum = (Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop | Measure-Object Capacity -Sum).Sum
         $ramKB = [int]($ramSum / 1KB)
@@ -555,18 +555,18 @@ if ($doOptimize) {
     } catch {}
 
     # 11. Disable Reserved Storage (frees 7-10 GB on small disks)
-    Write-Host "    -> Вимкнення зарезервованого сховища (Reserved Storage)..." -ForegroundColor Gray
+    Write-Host "    -> Turning off Reserved Storage..." -ForegroundColor Gray
     & dism.exe /Online /Set-ReservedStorageState /State:Disabled 2>$null | Out-Null
 
     # 12. Faster UI response (no menu delays or window redraw)
-    Write-Host "    -> Прискорення відгуку інтерфейсу та клавіатури..." -ForegroundColor Gray
+    Write-Host "    -> Speeding up UI and keyboard response..." -ForegroundColor Gray
     Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "DragFullWindows" -Value "0" -Type String -Force -ErrorAction SilentlyContinue
     Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "MenuShowDelay" -Value "200" -Type String -Force -ErrorAction SilentlyContinue
     Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "UserPreferencesMask" -Value ([byte[]](144,18,3,128,16,0,0,0)) -Type Binary -Force -ErrorAction SilentlyContinue
     Set-ItemProperty -Path "HKCU:\Control Panel\Keyboard" -Name "KeyboardDelay" -Value "0" -Type String -Force -ErrorAction SilentlyContinue
 
     # 13. Tune extra services (less HDD/CPU load)
-    Write-Host "    -> Оптимізація фонових служб (CscService, SharedAccess, MapsBroker, StorSvc)..." -ForegroundColor Gray
+    Write-Host "    -> Optimizing background services (CscService, SharedAccess, MapsBroker, StorSvc)..." -ForegroundColor Gray
     foreach ($svcManual in @("MapsBroker", "StorSvc")) {
         Set-Service -Name $svcManual -StartupType Manual -ErrorAction SilentlyContinue
     }
@@ -576,7 +576,7 @@ if ($doOptimize) {
     }
 
     # 13a. Search indexing (WSearch) is needed so that typing in Start finds apps
-    Write-Host "    -> Увімкнення індексування пошуку (WSearch) для диска $env:SystemDrive..." -ForegroundColor Gray
+    Write-Host "    -> Turning on search indexing (WSearch) for $env:SystemDrive..." -ForegroundColor Gray
     Set-Service -Name "WSearch" -StartupType Automatic -ErrorAction SilentlyContinue
     Start-Service -Name "WSearch" -ErrorAction SilentlyContinue
     try {
@@ -586,18 +586,18 @@ if ($doOptimize) {
             Set-CimInstance -InputObject $sysVol -Property @{ IndexingEnabled = $true } -ErrorAction Stop
         }
     } catch {
-        Write-Host "    [УВАГА] Не вдалося увімкнути індексування диска ${env:SystemDrive}: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "    [WARNING] Could not turn on indexing for ${env:SystemDrive}: $($_.Exception.Message)" -ForegroundColor Yellow
     }
     $wsearch = Get-Service -Name "WSearch" -ErrorAction SilentlyContinue
     if ($wsearch -and $wsearch.Status -eq "Running") {
-        Write-Host "    [OK] Індексування працює (перше індексування Пуску займає кілька хвилин)." -ForegroundColor Green
+        Write-Host "    [OK] Indexing is running (the first Start menu indexing takes a few minutes)." -ForegroundColor Green
     } else {
-        Write-Host "    [УВАГА] Службу WSearch не запущено — пошук у Пуску буде повільним." -ForegroundColor Yellow
+        Write-Host "    [WARNING] The WSearch service is not running: Start menu search will be slow." -ForegroundColor Yellow
     }
 
     # 13b. Taskbar: hide the search box/button, Task View and Meet Now
     #      Search stays available: press Start (Win) and type the app name.
-    Write-Host "    -> Очищення панелі задач (пошук, подання завдань, Meet Now)..." -ForegroundColor Gray
+    Write-Host "    -> Cleaning up the taskbar (search, Task View, Meet Now)..." -ForegroundColor Gray
     function Set-TaskbarButtons([string]$HivePath) {
         $searchKey = "$HivePath\Software\Microsoft\Windows\CurrentVersion\Search"
         $advKey    = "$HivePath\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
@@ -641,7 +641,7 @@ if ($doOptimize) {
         }
     }
 
-    Write-Host "    [OK] Оптимізації для слабких ПК застосовано!" -ForegroundColor Green
+    Write-Host "    [OK] Low-end PC optimizations applied!" -ForegroundColor Green
     Write-Host ""
 }
 
@@ -653,30 +653,30 @@ function Remove-AppxSafely {
     $found = Get-AppxPackage -AllUsers $Pattern -ErrorAction SilentlyContinue
     if (-not $found) { return }
     foreach ($pkg in $found) {
-        Write-Host "      Видалення AppX: $($pkg.PackageFullName)" -ForegroundColor Gray
+        Write-Host "      Removing AppX: $($pkg.PackageFullName)" -ForegroundColor Gray
         try { Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction Stop } catch {}
         try { Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction Stop } catch {
-            Write-Host "      [УВАГА] $($pkg.Name): $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "      [WARNING] $($pkg.Name): $($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
 }
 
 function Invoke-CleanWinGet {
-    Write-Host "[ОЧИЩЕННЯ] Повне видалення WinGet та всіх його компонентів (Terminal не чіпаємо)..." -ForegroundColor Yellow
+    Write-Host "[CLEANUP] Completely removing WinGet and all its components (Terminal is kept)..." -ForegroundColor Yellow
 
     # 1. Stop processes
-    Write-Host "    [1/8] Зупинка фонових процесів winget / AppInstaller..." -ForegroundColor Cyan
+    Write-Host "    [1/8] Stopping winget / AppInstaller background processes..." -ForegroundColor Cyan
     Get-Process winget, AppInstaller*, WindowsPackageManagerServer -ErrorAction SilentlyContinue | ForEach-Object {
         Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
     }
 
     # 2. Remove the WinGet AppX packages
-    Write-Host "    [2/8] Видалення DesktopAppInstaller та Winget.Source..." -ForegroundColor Cyan
+    Write-Host "    [2/8] Removing DesktopAppInstaller and Winget.Source..." -ForegroundColor Cyan
     Remove-AppxSafely -Pattern "*DesktopAppInstaller*" -Label "DesktopAppInstaller"
     Remove-AppxSafely -Pattern "*Winget.Source*" -Label "Winget.Source"
 
     # 3. Remove dependencies (first WinAppRuntime Main/Singleton/DDLM, then WindowsAppRuntime)
-    Write-Host "    [3/8] Видалення залежностей WinAppRuntime / WindowsAppRuntime..." -ForegroundColor Cyan
+    Write-Host "    [3/8] Removing the WinAppRuntime / WindowsAppRuntime dependencies..." -ForegroundColor Cyan
     Remove-AppxSafely -Pattern "*WinAppRuntime*" -Label "WinAppRuntime"
     Remove-AppxSafely -Pattern "*WindowsAppRuntime*" -Label "WindowsAppRuntime"
 
@@ -685,23 +685,23 @@ function Invoke-CleanWinGet {
         Remove-AppxSafely -Pattern "*UI.Xaml*" -Label "UI.Xaml"
         Remove-AppxSafely -Pattern "*VCLibs*" -Label "VCLibs"
     } else {
-        Write-Host "      [INFO] Виявлено Windows Terminal — VCLibs та UI.Xaml залишено для збереження терміналу." -ForegroundColor Gray
+        Write-Host "      [INFO] Windows Terminal found: VCLibs and UI.Xaml are kept for it." -ForegroundColor Gray
     }
 
     # 4. Remove DISM provisioning
-    Write-Host "    [4/8] Очищення DISM Provisioned-пакетів..." -ForegroundColor Cyan
+    Write-Host "    [4/8] Removing DISM provisioned packages..." -ForegroundColor Cyan
     $provPatterns = @("*DesktopAppInstaller*", "*Winget*", "*WinAppRuntime*", "*WindowsAppRuntime*")
     $prov = Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object {
         $n = $_.DisplayName
         ($provPatterns | Where-Object { $n -like $_ }).Count -gt 0
     }
     foreach ($p in $prov) {
-        Write-Host "      Видалення Provisioned: $($p.PackageName)" -ForegroundColor Gray
+        Write-Host "      Removing provisioned: $($p.PackageName)" -ForegroundColor Gray
         Remove-AppxProvisionedPackage -Online -PackageName $p.PackageName -ErrorAction SilentlyContinue | Out-Null
     }
 
     # 5. Remove binaries/launchers and the portable folder
-    Write-Host "    [5/8] Видалення System32-лончерів та C:\Program Files\Microsoft\winget..." -ForegroundColor Cyan
+    Write-Host "    [5/8] Removing the System32 launchers and C:\Program Files\Microsoft\winget..." -ForegroundColor Cyan
     foreach ($t in @("C:\Windows\System32\winget.exe", "C:\Windows\System32\winget.cmd", "C:\Program Files\Microsoft\winget")) {
         if (Test-Path -LiteralPath $t) {
             Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
@@ -709,7 +709,7 @@ function Invoke-CleanWinGet {
     }
 
     # 6. Clear App Execution Aliases in every profile
-    Write-Host "    [6/8] Видалення App Execution Aliases у профілях користувачів..." -ForegroundColor Cyan
+    Write-Host "    [6/8] Removing App Execution Aliases from user profiles..." -ForegroundColor Cyan
     foreach ($pat in @(
         "C:\Users\*\AppData\Local\Microsoft\WindowsApps\winget.exe",
         "C:\Users\*\AppData\Local\Microsoft\WindowsApps\AppInstaller.exe",
@@ -721,7 +721,7 @@ function Invoke-CleanWinGet {
     }
 
     # 7. Clean the registry and PATH (Machine + User)
-    Write-Host "    [7/8] Очищення App Paths у реєстрі та PATH..." -ForegroundColor Cyan
+    Write-Host "    [7/8] Cleaning App Paths in the registry and PATH..." -ForegroundColor Cyan
     foreach ($rk in @(
         "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\winget.exe",
         "HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\winget.exe",
@@ -742,7 +742,7 @@ function Invoke-CleanWinGet {
     Refresh-SystemPath
 
     # 8. Clear local caches, the module and temp folders
-    Write-Host "    [8/8] Видалення кешів користувачів та тимчасових файлів..." -ForegroundColor Cyan
+    Write-Host "    [8/8] Removing user caches and temporary files..." -ForegroundColor Cyan
     foreach ($fp in @(
         "C:\Users\*\AppData\Local\Packages\Microsoft.DesktopAppInstaller*",
         "C:\Users\*\AppData\Local\Packages\Microsoft.Winget*",
@@ -762,7 +762,7 @@ function Invoke-CleanWinGet {
 
     foreach ($rootDir in @("C:\inetpub", "C:\perfmon")) {
         if (Test-Path -LiteralPath $rootDir) {
-            Write-Host "      Видалення: $rootDir" -ForegroundColor Gray
+            Write-Host "      Removing: $rootDir" -ForegroundColor Gray
             Remove-Item -LiteralPath $rootDir -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $rootDir) {
                 & takeown.exe /f "$rootDir" /a /r /d y | Out-Null
@@ -772,7 +772,7 @@ function Invoke-CleanWinGet {
         }
     }
 
-    Write-Host "    [OK] WinGet та його компоненти повністю очищено!" -ForegroundColor Green
+    Write-Host "    [OK] WinGet and its components completely removed!" -ForegroundColor Green
     Write-Host ""
 }
 
@@ -865,13 +865,13 @@ function Install-AppxForAllUsers {
         [Parameter(Mandatory)][string]$PackagePath,
         [System.IO.FileInfo[]]$DependencyFiles = @(),
         [string]$LicensePath,
-        [string]$Label = "пакет"
+        [string]$Label = "package"
     )
     $depPaths = @($DependencyFiles | Where-Object { $_ } | ForEach-Object { $_.FullName })
     foreach ($d in $depPaths) {
         try {
             Add-AppxPackage -Path $d -ErrorAction Stop
-            Write-Host "      [OK] Залежність: $([System.IO.Path]::GetFileName($d))" -ForegroundColor DarkGray
+            Write-Host "      [OK] Dependency: $([System.IO.Path]::GetFileName($d))" -ForegroundColor DarkGray
         } catch {
             $msg = ($_.Exception.Message -split "`r?`n")[0]
             Write-Host "      [INFO] $([System.IO.Path]::GetFileName($d)): $msg" -ForegroundColor DarkGray
@@ -884,7 +884,7 @@ function Install-AppxForAllUsers {
     try {
         Add-AppxProvisionedPackage @prov | Out-Null
     } catch {
-        Write-Host "      [УВАГА] Provisioning '$Label' для нових користувачів не вдався: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "      [WARNING] Provisioning '$Label' for new users failed: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 
     # An error here means the package is NOT installed, so it is not suppressed
@@ -902,7 +902,7 @@ function Invoke-WinGetInstall([string]$Id, [string[]]$Extra = @()) {
 function Remove-LegacyPortableWinGet {
     $legacyDir = "C:\Program Files\Microsoft\winget"
     if (Test-Path $legacyDir) {
-        Write-Host "    -> Видалення старої portable-копії WinGet ($legacyDir)..." -ForegroundColor Gray
+        Write-Host "    -> Removing the old portable WinGet copy ($legacyDir)..." -ForegroundColor Gray
         Remove-Item -LiteralPath $legacyDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     $appPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\winget.exe"
@@ -922,11 +922,11 @@ if ($doCleanWinget) {
 # 3. Install WinGet with its Store components (VCLibs, UI.Xaml, WindowsAppRuntime)
 # -------------------------------------------------------------------------
 if ($doWinget) {
-    Write-Host "[3] Перевірка та автономне встановлення WinGet ($sysArch)..." -ForegroundColor Cyan
+    Write-Host "[3] Checking and installing WinGet ($sysArch)..." -ForegroundColor Cyan
 
     $proceedWinget = $true
     if (Test-Installed-WinGet) {
-        Write-Host "    [OK] Робочий WinGet уже є ($(& (Get-WinGetExe) --version 2>$null)). Пропуск." -ForegroundColor Green
+        Write-Host "    [OK] A working WinGet is already present ($(& (Get-WinGetExe) --version 2>$null)). Skipping." -ForegroundColor Green
         $proceedWinget = $false
     }
 
@@ -944,13 +944,13 @@ if ($doWinget) {
             $offBundle = Find-OfflineAsset "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"
             $offDeps   = Find-OfflineAsset "DesktopAppInstaller_Dependencies.zip"
             if ($offBundle -and $offDeps) {
-                Write-Host "    -> Використовую офлайн-пакети WinGet: $offBundle" -ForegroundColor Green
+                Write-Host "    -> Using the offline WinGet packages: $offBundle" -ForegroundColor Green
                 Copy-Item -LiteralPath $offBundle -Destination $bundleFile -Force
                 Copy-Item -LiteralPath $offDeps -Destination $depsZip -Force
                 $offLic = Get-ChildItem -Path (Split-Path -Parent $offBundle) -Filter "*License1.xml" -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($offLic) { Copy-Item -LiteralPath $offLic.FullName -Destination $licFile -Force }
             } else {
-                Write-Host "    -> Завантаження WinGet та його залежностей з github.com/microsoft/winget-cli..." -ForegroundColor Gray
+                Write-Host "    -> Downloading WinGet and its dependencies from github.com/microsoft/winget-cli..." -ForegroundColor Gray
                 $wgBase = "https://github.com/microsoft/winget-cli/releases/download/v1.30.320"
                 $rel = Get-GitHubLatestRelease "microsoft/winget-cli"
                 $bundleUrl = Get-ReleaseAssetUrl $rel '^Microsoft\.DesktopAppInstaller_8wekyb3d8bbwe\.msixbundle$' "$wgBase/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"
@@ -963,8 +963,8 @@ if ($doWinget) {
 
             # 2. Components that normally come through the Microsoft Store: VCLibs, UI.Xaml, WindowsAppRuntime
             $depFiles = @(Expand-ArchDependencies -ZipPath $depsZip -Arch $sysArch -DestinationDir (Join-Path $tempWingetDir "deps"))
-            if ($depFiles.Count -eq 0) { throw "У DesktopAppInstaller_Dependencies.zip немає пакетів для $sysArch" }
-            Write-Host "    -> Встановлення компонентів Store ($sysArch) та App Installer..." -ForegroundColor Gray
+            if ($depFiles.Count -eq 0) { throw "DesktopAppInstaller_Dependencies.zip has no packages for $sysArch" }
+            Write-Host "    -> Installing the Store components ($sysArch) and App Installer..." -ForegroundColor Gray
             Install-AppxForAllUsers -PackagePath $bundleFile -DependencyFiles $depFiles -LicensePath $licFile -Label "WinGet (App Installer)"
 
             # 3. Verify
@@ -972,12 +972,12 @@ if ($doWinget) {
             if (Test-Installed-WinGet) {
                 $wg = Get-WinGetExe
                 & $wg source update 2>$null | Out-Null
-                Write-Host "    [OK] WinGet $(& $wg --version 2>$null) встановлено (поточний користувач + нові користувачі)." -ForegroundColor Green
+                Write-Host "    [OK] WinGet $(& $wg --version 2>$null) installed (current user + new users)." -ForegroundColor Green
             } else {
-                Write-Host "    [УВАГА] Пакет встановлено, але winget.exe ще не відповідає. Вийдіть і зайдіть у систему, потім перевірте 'winget --version'." -ForegroundColor Yellow
+                Write-Host "    [WARNING] The package is installed, but winget.exe does not respond yet. Sign out and in again, then check 'winget --version'." -ForegroundColor Yellow
             }
         } catch {
-            Write-Host "    [ПОМИЛКА] Не вдалося встановити WinGet: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host "    [ERROR] Could not install WinGet: $($_.Exception.Message)" -ForegroundColor Red
         } finally {
             Remove-Item -Recurse -Force -Path $tempWingetDir -ErrorAction SilentlyContinue
         }
@@ -1002,7 +1002,7 @@ function Install-WinGetPackage {
 # 3a. Runtimes: VC++ 2015-2022, .NET 10 Desktop Runtime, WebView2, DirectX, PowerShell 7
 # -------------------------------------------------------------------------
 if ($doRuntimes) {
-    Write-Host "[3a] Встановлення середовищ виконання (VC++, .NET 10, WebView2, DirectX, PowerShell 7)..." -ForegroundColor Cyan
+    Write-Host "[3a] Installing runtimes (VC++, .NET 10, WebView2, DirectX, PowerShell 7)..." -ForegroundColor Cyan
     $vcArgs  = "/install /quiet /norestart"
     $netArgs = "/install /quiet /norestart"
     $runtimes = @(
@@ -1017,7 +1017,7 @@ if ($doRuntimes) {
                     Url = "https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-$sysArch.exe"; Args = $netArgs }
     if ($is64Bit) {
         # 32-bit .NET apps on a 64-bit system need a separate x86 runtime (--force: otherwise WinGet treats the package as installed)
-        $runtimes += @{ Name = ".NET 10 Desktop Runtime (x86, для 32-біт програм)"; Id = "Microsoft.DotNet.DesktopRuntime.10"; Extra = @("--architecture", "x86", "--force")
+        $runtimes += @{ Name = ".NET 10 Desktop Runtime (x86, for 32-bit apps)"; Id = "Microsoft.DotNet.DesktopRuntime.10"; Extra = @("--architecture", "x86", "--force")
                         Url = "https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x86.exe"; Args = $netArgs }
     }
     $runtimes += @{ Name = "WebView2 Runtime"; Id = "Microsoft.EdgeWebView2Runtime"; Extra = @()
@@ -1031,7 +1031,7 @@ if ($doRuntimes) {
         $ok = $false
         if ($hasWinget) { $ok = Install-WinGetPackage -Id $rt.Id -Extra $rt.Extra }
         if (-not $ok -and $rt.Url) {
-            Write-Host "       Резерв: офіційний інсталятор Microsoft..." -ForegroundColor DarkGray
+            Write-Host "       Fallback: the official Microsoft installer..." -ForegroundColor DarkGray
             $exe = Join-Path $env:TEMP ("myw10_rt_" + [guid]::NewGuid().ToString("N") + ".exe")
             try {
                 Download-FastFile -Url $rt.Url -OutFile $exe
@@ -1039,16 +1039,16 @@ if ($doRuntimes) {
                 # 1638 = a newer version is already installed, 3010 = reboot required
                 $ok = ($p.ExitCode -in @(0, 1638, 3010))
             } catch {
-                Write-Host "       [УВАГА] $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-Host "       [WARNING] $($_.Exception.Message)" -ForegroundColor Yellow
             } finally {
                 Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
             }
         }
         if ($ok) { Write-Host "    [OK] $($rt.Name)" -ForegroundColor Green }
-        else { Write-Host "    [УВАГА] $($rt.Name) не встановлено." -ForegroundColor Yellow; $rtFailed += $rt.Name }
+        else { Write-Host "    [WARNING] $($rt.Name) is not installed." -ForegroundColor Yellow; $rtFailed += $rt.Name }
     }
-    if ($rtFailed.Count -eq 0) { Write-Host "    [OK] Усі середовища виконання встановлено." -ForegroundColor Green }
-    else { Write-Host "    [УВАГА] Не встановлено: $($rtFailed -join ', ')" -ForegroundColor Yellow }
+    if ($rtFailed.Count -eq 0) { Write-Host "    [OK] All runtimes installed." -ForegroundColor Green }
+    else { Write-Host "    [WARNING] Not installed: $($rtFailed -join ', ')" -ForegroundColor Yellow }
     Write-Host ""
 }
 
@@ -1056,7 +1056,7 @@ if ($doRuntimes) {
 # 4. Install Windows Terminal (through WinGet, fallback: PreinstallKit)
 # -------------------------------------------------------------------------
 if ($doTerminal) {
-    Write-Host "[4] Встановлення Windows Terminal..." -ForegroundColor Cyan
+    Write-Host "[4] Installing Windows Terminal..." -ForegroundColor Cyan
     $termDir = "$env:TEMP\Terminal_Bootstrap"
     New-Item -ItemType Directory -Force -Path $termDir | Out-Null
 
@@ -1072,7 +1072,7 @@ if ($doTerminal) {
 
         # 2. Fallback: the official Windows10_PreinstallKit: msixbundle + VCLibs + UI.Xaml + licence (no Microsoft Store)
         if (-not $installedVia) {
-            Write-Host "    -> Завантаження Windows Terminal PreinstallKit (із залежностями Store)..." -ForegroundColor Gray
+            Write-Host "    -> Downloading the Windows Terminal PreinstallKit (with Store dependencies)..." -ForegroundColor Gray
             $rel = Get-GitHubLatestRelease "microsoft/terminal"
             $kitUrl = Get-ReleaseAssetUrl $rel '_Windows10_PreinstallKit\.zip$' "https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.WindowsTerminal_1.25.3131.0_8wekyb3d8bbwe.msixbundle_Windows10_PreinstallKit.zip"
             $kitZip = Join-Path $termDir "PreinstallKit.zip"
@@ -1081,7 +1081,7 @@ if ($doTerminal) {
             Expand-ZipSafe -SourceZip $kitZip -DestinationDir $kitDir
 
             $bundle = Get-ChildItem -Path $kitDir -Filter "*.msixbundle" -Recurse | Select-Object -First 1
-            if (-not $bundle) { throw "У PreinstallKit не знайдено .msixbundle" }
+            if (-not $bundle) { throw "No .msixbundle in the PreinstallKit" }
             $lic  = Get-ChildItem -Path $kitDir -Filter "*License*.xml" -Recurse | Select-Object -First 1
             $deps = @(Get-ChildItem -Path $kitDir -Recurse -Include *.appx, *.msix | Where-Object {
                 $_.Name -match "(?i)_${sysArch}_" -or $_.DirectoryName -match "(?i)\\$sysArch$"
@@ -1091,13 +1091,13 @@ if ($doTerminal) {
             if (Get-AppxPackage -Name "Microsoft.WindowsTerminal" -ErrorAction SilentlyContinue) { $installedVia = "PreinstallKit" }
         }
 
-        if (-not $installedVia) { throw "пакет Microsoft.WindowsTerminal не зареєстровано" }
-        Write-Host "    [OK] Windows Terminal встановлено ($installedVia)." -ForegroundColor Green
+        if (-not $installedVia) { throw "the Microsoft.WindowsTerminal package is not registered" }
+        Write-Host "    [OK] Windows Terminal installed ($installedVia)." -ForegroundColor Green
 
         # "Open in Windows Terminal" context menu entry (through the wt.exe alias, so Terminal updates do not break it)
         foreach ($ck in @("HKLM:\SOFTWARE\Classes\Directory\shell\wt", "HKLM:\SOFTWARE\Classes\Directory\Background\shell\wt")) {
             New-Item -Path $ck -Force | Out-Null
-            Set-ItemProperty -Path $ck -Name "(Default)" -Value "Відкрити у Windows Terminal" -Force
+            Set-ItemProperty -Path $ck -Name "(Default)" -Value "Open in Windows Terminal" -Force
             New-Item -Path "$ck\command" -Force | Out-Null
             Set-ItemProperty -Path "$ck\command" -Name "(Default)" -Value "wt.exe -d `"%V`"" -Force
         }
@@ -1111,12 +1111,12 @@ if ($doTerminal) {
                 Set-ItemProperty -Path $regTarget -Name "DelegationConsole" -Value "{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}" -Force | Out-Null
                 Set-ItemProperty -Path $regTarget -Name "DelegationTerminal" -Value "{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}" -Force | Out-Null
             }
-            Write-Host "    [OK] Windows Terminal призначено консоллю за замовчуванням." -ForegroundColor Green
+            Write-Host "    [OK] Windows Terminal set as the default console." -ForegroundColor Green
         } else {
-            Write-Host "    [INFO] Windows 10 не вміє замінювати консоль за замовчуванням: Terminal запускається з меню Пуск, Win+R -> wt або з контекстного меню папки." -ForegroundColor DarkGray
+            Write-Host "    [INFO] Windows 10 cannot replace the default console: start Terminal from the Start menu, Win+R -> wt or the folder context menu." -ForegroundColor DarkGray
         }
     } catch {
-        Write-Host "    [ПОМИЛКА] Windows Terminal не встановлено: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "    [ERROR] Windows Terminal is not installed: $($_.Exception.Message)" -ForegroundColor Red
     } finally {
         Remove-Item -Recurse -Force -Path $termDir -ErrorAction SilentlyContinue
     }
@@ -1128,9 +1128,9 @@ if ($doTerminal) {
 #    (ODT no longer accepts MondoVolume: "Invalid product MondoVolume specified")
 # -------------------------------------------------------------------------
 if ($doOffice) {
-    Write-Host "[5] Встановлення Microsoft Office LTSC 2024 Professional Plus (uk-ua, $sysArch)..." -ForegroundColor Cyan
+    Write-Host "[5] Installing Microsoft Office LTSC 2024 Professional Plus (uk-ua, $sysArch)..." -ForegroundColor Cyan
     if (Test-Installed-Office) {
-        Write-Host "    [OK] Microsoft Office вже встановлено в системі. Пропуск." -ForegroundColor Green
+        Write-Host "    [OK] Microsoft Office is already installed. Skipping." -ForegroundColor Green
     } else {
         $officeDir = "$env:TEMP\Office_ODT"
         New-Item -ItemType Directory -Force -Path $officeDir | Out-Null
@@ -1140,7 +1140,7 @@ if ($doOffice) {
             $odtUrl   = "https://officecdn.microsoft.com/pr/wsus/setup.exe"
             $officeEdition = if ($is64Bit) { "64" } else { "32" }
 
-            Write-Host "    -> Завантаження офіційного Office Deployment Tool (ODT)..." -ForegroundColor Gray
+            Write-Host "    -> Downloading the official Office Deployment Tool (ODT)..." -ForegroundColor Gray
             Download-FastFile -Url $odtUrl -OutFile $odtSetup
 
             $xmlContent = @"
@@ -1160,15 +1160,15 @@ if ($doOffice) {
 "@
             [System.IO.File]::WriteAllText($odtXml, $xmlContent, (New-Object System.Text.UTF8Encoding($false)))
 
-            Write-Host "    -> Запуск встановлення Office LTSC 2024 ($officeEdition-bit, uk-ua)..." -ForegroundColor Gray
+            Write-Host "    -> Starting the Office LTSC 2024 install ($officeEdition-bit, uk-ua)..." -ForegroundColor Gray
             $p = Start-Process -FilePath $odtSetup -ArgumentList "/configure `"$odtXml`"" -WorkingDirectory $officeDir -Wait -PassThru
             if ($p.ExitCode -eq 0 -and (Test-Installed-Office)) {
-                Write-Host "    [OK] Microsoft Office LTSC 2024 ($sysArch) встановлено. Активація — через ваш KMS/MAK." -ForegroundColor Green
+                Write-Host "    [OK] Microsoft Office LTSC 2024 ($sysArch) installed. Activation is up to you (KMS/MAK)." -ForegroundColor Green
             } else {
-                Write-Host "    [УВАГА] Інсталятор Office завершився з кодом $($p.ExitCode)." -ForegroundColor Yellow
+                Write-Host "    [WARNING] The Office installer ended with code $($p.ExitCode)." -ForegroundColor Yellow
             }
         } catch {
-            Write-Host "    [УВАГА] Помилка встановлення Office: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "    [WARNING] Office install failed: $($_.Exception.Message)" -ForegroundColor Yellow
         } finally {
             Remove-Item -Recurse -Force -Path $officeDir -ErrorAction SilentlyContinue
         }
@@ -1180,19 +1180,19 @@ if ($doOffice) {
 # 6. Install a PDF viewer
 # -------------------------------------------------------------------------
 if ($doPdf) {
-    Write-Host "[6] Встановлення PDF Viewer..." -ForegroundColor Cyan
+    Write-Host "[6] Installing a PDF viewer..." -ForegroundColor Cyan
     if (Test-Installed-PdfViewer) {
-        Write-Host "    [OK] PDF Viewer вже встановлено в системі. Пропуск." -ForegroundColor Green
+        Write-Host "    [OK] A PDF viewer is already installed. Skipping." -ForegroundColor Green
     } else {
         $installedPdf = $false
         if ($hasWinget) {
             $adobeId = if ($is64Bit) { "Adobe.Acrobat.Reader.64-bit" } else { "Adobe.Acrobat.Reader.32-bit" }
-            Write-Host "    -> Спроба встановлення Adobe Acrobat Reader ($adobeId)..." -ForegroundColor Gray
+            Write-Host "    -> Trying to install Adobe Acrobat Reader ($adobeId)..." -ForegroundColor Gray
             & winget install --id $adobeId -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
             if ($LASTEXITCODE -eq 0) { $installedPdf = $true }
         }
         if (-not $installedPdf) {
-            Write-Host "    -> Встановлення надлегкого та швидкого SumatraPDF Viewer..." -ForegroundColor Gray
+            Write-Host "    -> Installing the very light and fast SumatraPDF viewer..." -ForegroundColor Gray
             if ($hasWinget) {
                 & winget install --id SumatraPDF.SumatraPDF -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
                 if ($LASTEXITCODE -eq 0) { $installedPdf = $true }
@@ -1208,7 +1208,7 @@ if ($doPdf) {
                 } catch {}
             }
         }
-        if ($installedPdf) { Write-Host "    [OK] PDF Viewer успішно встановлено!" -ForegroundColor Green }
+        if ($installedPdf) { Write-Host "    [OK] PDF viewer installed!" -ForegroundColor Green }
     }
     Write-Host ""
 }
@@ -1217,9 +1217,9 @@ if ($doPdf) {
 # 7. Install 7-Zip
 # -------------------------------------------------------------------------
 if ($do7zip) {
-    Write-Host "[7] Встановлення 7-Zip..." -ForegroundColor Cyan
+    Write-Host "[7] Installing 7-Zip..." -ForegroundColor Cyan
     if (Test-Installed-7Zip) {
-        Write-Host "    [OK] 7-Zip вже встановлено в системі. Пропуск." -ForegroundColor Green
+        Write-Host "    [OK] 7-Zip is already installed. Skipping." -ForegroundColor Green
     } else {
         $installed7z = $false
         if ($hasWinget) {
@@ -1236,7 +1236,7 @@ if ($do7zip) {
                 $installed7z = $true
             } catch {}
         }
-        if ($installed7z) { Write-Host "    [OK] 7-Zip успішно встановлено!" -ForegroundColor Green }
+        if ($installed7z) { Write-Host "    [OK] 7-Zip installed!" -ForegroundColor Green }
     }
     Write-Host ""
 }
@@ -1245,19 +1245,19 @@ if ($do7zip) {
 # 8. Install Mozilla Firefox (Enterprise MSI)
 # -------------------------------------------------------------------------
 if ($doFirefox) {
-    Write-Host "[8] Встановлення Mozilla Firefox..." -ForegroundColor Cyan
+    Write-Host "[8] Installing Mozilla Firefox..." -ForegroundColor Cyan
     if (Test-Installed-Firefox) {
-        Write-Host "    [OK] Mozilla Firefox вже встановлено в системі. Пропуск." -ForegroundColor Green
+        Write-Host "    [OK] Mozilla Firefox is already installed. Skipping." -ForegroundColor Green
     } else {
         $installedFF = $false
         if ($hasWinget) {
-            Write-Host "    -> Встановлення через WinGet..." -ForegroundColor Gray
+            Write-Host "    -> Installing through WinGet..." -ForegroundColor Gray
             & winget install --id Mozilla.Firefox -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
             if ($LASTEXITCODE -eq 0) { $installedFF = $true }
         }
         if (-not $installedFF) {
             try {
-                Write-Host "    -> Швидке завантаження офіційного офлайн MSI-пакету Mozilla..." -ForegroundColor Gray
+                Write-Host "    -> Downloading the official offline Mozilla MSI package..." -ForegroundColor Gray
                 $ffMsi = "$env:TEMP\firefox_setup.msi"
                 $ffUrl = if ($is64Bit) {
                     "https://download.mozilla.org/?product=firefox-msi-latest-ssl&os=win64&lang=uk"
@@ -1266,16 +1266,16 @@ if ($doFirefox) {
                 }
                 Download-FastFile -Url $ffUrl -OutFile $ffMsi
 
-                Write-Host "    -> Встановлення через Windows Installer (msiexec /qn)..." -ForegroundColor Gray
+                Write-Host "    -> Installing through Windows Installer (msiexec /qn)..." -ForegroundColor Gray
                 $process = Start-Process msiexec.exe -ArgumentList "/i `"$ffMsi`" /qn /norestart" -Wait -PassThru
                 if ($process.ExitCode -eq 0) { $installedFF = $true }
                 Remove-Item $ffMsi -Force -ErrorAction SilentlyContinue
             } catch {
-                Write-Host "    [УВАГА] Не вдалося встановити Firefox: $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-Host "    [WARNING] Could not install Firefox: $($_.Exception.Message)" -ForegroundColor Yellow
             }
         }
         if ($installedFF) {
-            Write-Host "    [OK] Mozilla Firefox успішно встановлено!" -ForegroundColor Green
+            Write-Host "    [OK] Mozilla Firefox installed!" -ForegroundColor Green
             if ($doOptimize) { Set-FirefoxYouTubeH264 }
         }
     }
@@ -1286,15 +1286,15 @@ if ($doFirefox) {
 # 9. Install WPD (Windows Privacy Dashboard) FOR ALL USERS
 # -------------------------------------------------------------------------
 if ($doWpd) {
-    Write-Host "[9] Встановлення WPD (Windows Privacy Dashboard)..." -ForegroundColor Cyan
+    Write-Host "[9] Installing WPD (Windows Privacy Dashboard)..." -ForegroundColor Cyan
     if (Test-Installed-WPD) {
-        Write-Host "    [OK] WPD вже встановлено в системі. Пропуск." -ForegroundColor Green
+        Write-Host "    [OK] WPD is already installed. Skipping." -ForegroundColor Green
     } else {
         $wpdTempZip = "$env:TEMP\wpd_latest.zip"
         $wpdDir = "$env:ProgramFiles\WPD"
         $wpdExe = "$wpdDir\WPD.exe"
         try {
-            Write-Host "    -> Завантаження найновішої версії WPD (https://wpd.app/get/latest.zip)..." -ForegroundColor Gray
+            Write-Host "    -> Downloading the latest WPD (https://wpd.app/get/latest.zip)..." -ForegroundColor Gray
             Download-FastFile -Url "https://wpd.app/get/latest.zip" -OutFile $wpdTempZip
             if ((Test-Path $wpdTempZip) -and ((Get-Item $wpdTempZip).Length -gt 100000)) {
                 Expand-ZipSafe -SourceZip $wpdTempZip -DestinationDir $wpdDir
@@ -1318,13 +1318,13 @@ if ($doWpd) {
                         $sc.Save()
                     } catch {}
 
-                    Write-Host "    [OK] WPD успішно встановлено у $wpdDir (доступно в меню Пуск і командою wpd)!" -ForegroundColor Green
+                    Write-Host "    [OK] WPD installed to $wpdDir (in the Start menu and as the wpd command)!" -ForegroundColor Green
                 }
             } else {
-                Write-Host "    [УВАГА] Не вдалося завантажити актуальну версію WPD з wpd.app." -ForegroundColor Yellow
+                Write-Host "    [WARNING] Could not download the current WPD from wpd.app." -ForegroundColor Yellow
             }
         } catch {
-            Write-Host "    [УВАГА] Помилка встановлення WPD: $($_.Exception.Message)" -ForegroundColor Yellow
+            Write-Host "    [WARNING] WPD install failed: $($_.Exception.Message)" -ForegroundColor Yellow
         } finally {
             Remove-Item -LiteralPath $wpdTempZip -Force -ErrorAction SilentlyContinue
         }
@@ -1336,14 +1336,14 @@ if ($doWpd) {
 # 9a. Light replacements for apps LTSC lacks (through WinGet)
 # -------------------------------------------------------------------------
 if ($doLightApps.Count -gt 0) {
-    Write-Host "[9a] Встановлення легких програм через WinGet..." -ForegroundColor Cyan
+    Write-Host "[9a] Installing light apps through WinGet..." -ForegroundColor Cyan
     if (-not $hasWinget) {
-        Write-Host "    [УВАГА] WinGet недоступний — пропуск ($(@($doLightApps | ForEach-Object { $_.Id }) -join ', '))." -ForegroundColor Yellow
+        Write-Host "    [WARNING] WinGet is not available, skipping ($(@($doLightApps | ForEach-Object { $_.Id }) -join ', '))." -ForegroundColor Yellow
     } else {
         foreach ($la in $doLightApps) {
             Write-Host "    -> $($la.Name)..." -ForegroundColor Gray
             if (Install-WinGetPackage -Id $la.Id) { Write-Host "    [OK] $($la.Id)" -ForegroundColor Green }
-            else { Write-Host "    [УВАГА] $($la.Id) не встановлено (код $LASTEXITCODE)." -ForegroundColor Yellow }
+            else { Write-Host "    [WARNING] $($la.Id) is not installed (code $LASTEXITCODE)." -ForegroundColor Yellow }
         }
     }
     Write-Host ""
@@ -1353,7 +1353,7 @@ if ($doLightApps.Count -gt 0) {
 # 10. Turn off telemetry and tracking
 # -------------------------------------------------------------------------
 if ($doTelemetry) {
-    Write-Host "[10] Вимкнення телеметрії та діагностичних служб..." -ForegroundColor Cyan
+    Write-Host "[10] Turning off telemetry and diagnostic services..." -ForegroundColor Cyan
     $services = @("DiagTrack", "dmwappushservice", "WerSvc", "lfsvc")
     foreach ($svc in $services) {
         Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
@@ -1422,13 +1422,13 @@ if ($doTelemetry) {
     foreach ($task in $tasks) {
         & schtasks.exe /change /tn "$task" /disable 2>$null | Out-Null
     }
-    Write-Host "    [OK] Телеметрію та фонові служби успішно вимкнено!" -ForegroundColor Green
+    Write-Host "    [OK] Telemetry and background services turned off!" -ForegroundColor Green
     Write-Host ""
 }
 
 Write-Host "=========================================================================" -ForegroundColor Cyan
-Write-Host "                      НАЛАШТУВАННЯ УСПІШНО ЗАВЕРШЕНО!                    " -ForegroundColor Green
+Write-Host "                       SETUP COMPLETED SUCCESSFULLY!                     " -ForegroundColor Green
 Write-Host "=========================================================================" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "Натисніть будь-яку клавішу для виходу..." -ForegroundColor Gray
+Write-Host "Press any key to exit..." -ForegroundColor Gray
 $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")

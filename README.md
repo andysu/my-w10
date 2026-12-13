@@ -2,7 +2,7 @@
 
 An automated builder that produces a slim, fully updated and tuned ISO of **Windows 10 Enterprise LTSC 2021 (`x86` or `x64`, build 19044)** for old and low-end PCs.
 
-> **Language edition.** The project is set up for the **Ukrainian (`uk-ua`)** edition: reference ISO hashes, the Office language, the Firefox build and the console messages of the scripts are Ukrainian. Updates, drivers, Dynamic Update and the Defender kit are language-neutral. To build from an ISO in another language, follow [Building from an ISO in another language](#building-from-an-iso-in-another-language) below.
+> **Language edition.** The project is set up for the **Ukrainian (`uk-ua`)** edition: reference ISO hashes, the Office language and the Firefox build are Ukrainian; the console messages of the scripts are English. Updates, drivers, Dynamic Update and the Defender kit are language-neutral. To build from an ISO in another language, follow [Building from an ISO in another language](#building-from-an-iso-in-another-language) below.
 
 Supported reference images (`uk-ua`):
 - **`x86`**: `uk-ua_windows_10_enterprise_ltsc_2021_x86_dvd_aa372ed6.iso`
@@ -74,7 +74,7 @@ The build steps, updates and drivers do not depend on the language. Only the fol
 4. **Office language** — `scripts/post_install.ps1`, ODT configuration: `<Language ID="uk-ua" />` → your culture code (`en-us`, `de-de`, `pl-pl`, …), or `MatchOS` to follow the Windows display language. Also update the `uk-ua` text in the two `Write-Host` lines and the menu item `(UA)` next to it.
 5. **Firefox language** — `scripts/post_install.ps1`, the two `download.mozilla.org` URLs: `lang=uk` → `lang=en-US`, `lang=de`, `lang=pl`, …
 6. **Output name (optional)** — `config/build.json` → `outputIsoPrefix` (default `Win10_IoT_LTSC_2021`), for example `Win10_LTSC_2021_en-us`.
-7. **Script messages (optional)** — the console text of `start.ps1`, `scripts/*.ps1` and the WinPE menu is Ukrainian. Translating it is cosmetic: it does not change what is built. Keep the files in UTF-8 with BOM and CRLF (`start.ps1` UTF-8 **without** BOM), which `.github/workflows/validate.yml` checks.
+7. **Script messages** — the console text of `start.cmd`, `start.ps1`, `scripts/*.ps1` and the WinPE menu is English, so nothing to change. Prompts also accept Ukrainian answers (`так`, `т`, `Н`). Keep the files in UTF-8 with BOM and CRLF (`start.ps1` UTF-8 **without** BOM), which `.github/workflows/validate.yml` checks.
 8. **Nothing to change** for `fetch_updates.ps1` (LCU, .NET, Dynamic Update are language-neutral), the Defender kit, `drivers\`, WinGet packages, or the registry tweaks: they use GUIDs and registry names, not localized display names.
 9. **Check the result.** Run the build, then confirm in the log that the step summary lists the LCU, `KB5011048`, the .NET CU and `NetFx3 : Enabled`. Install in a VM and check that the setup, the lock screen and Office are in the target language.
 

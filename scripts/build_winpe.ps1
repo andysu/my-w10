@@ -57,22 +57,11 @@ if (-not (Test-Path $sevenZipExe) -or -not (Test-Path $sevenZipDll)) {
     }
 }
 
-# Leftovers of an interrupted build: an image still mounted in a mount folder makes the next mount fail
-# (0xC1420114) and Remove-Item cannot delete it. Discard such mounts, clean up DISM, then verify the folders are gone.
-function Clear-StaleMounts([string[]]$Dirs) {
-    foreach ($d in $Dirs) {
-        if (Test-Path $d) { & dism.exe /English /Unmount-Wim /MountDir:"$d" /Discard 2>&1 | Out-Null }
-    }
-    & dism.exe /English /Cleanup-Wim 2>&1 | Out-Null
-    foreach ($d in $Dirs) {
-        if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
-        if (Test-Path $d) {
-            throw "Folder $d is still in use (a mounted image or open files). Close Explorer/antivirus in this folder or restart the PC and try again."
-        }
-    }
-}
+# Leftovers of an interrupted build (DISM processes, mounted images, attached ISO): see mount_cleanup.ps1
+. (Join-Path $PSScriptRoot "mount_cleanup.ps1")
+
 # 2. Prepare work folders
-Clear-StaleMounts @($mountDir, $workRoot)
+Clear-StaleMounts -Dirs @($mountDir, $workRoot) -Roots @($scratchRoot, $WorkDir) -IsoPath $IsoPath
 foreach ($dir in @($workRoot, $mountDir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 New-Item -ItemType Directory -Path $isoDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $isoDir "sources") -Force | Out-Null

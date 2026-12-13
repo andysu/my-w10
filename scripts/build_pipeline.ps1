@@ -42,22 +42,11 @@ if ($driveInfo -and ($driveInfo.Free / 1GB) -lt 15) {
     Write-Host "    [WARNING] Less than 15 GB free on $driveRoot ($([math]::Round($driveInfo.Free / 1GB, 1)) GB)." -ForegroundColor Yellow
 }
 
-# Leftovers of an interrupted build: an image still mounted in a mount folder makes the next mount fail
-# (0xC1420114) and Remove-Item cannot delete it. Discard such mounts, clean up DISM, then verify the folders are gone.
-function Clear-StaleMounts([string[]]$Dirs) {
-    foreach ($d in $Dirs) {
-        if (Test-Path $d) { & dism.exe /English /Unmount-Wim /MountDir:"$d" /Discard 2>&1 | Out-Null }
-    }
-    & dism.exe /English /Cleanup-Wim 2>&1 | Out-Null
-    foreach ($d in $Dirs) {
-        if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
-        if (Test-Path $d) {
-            throw "Folder $d is still in use (a mounted image or open files). Close Explorer/antivirus in this folder or restart the PC and try again."
-        }
-    }
-}
+# Leftovers of an interrupted build (DISM processes, mounted images, attached ISO): see mount_cleanup.ps1
+. (Join-Path $PSScriptRoot "mount_cleanup.ps1")
+
 # Prepare clean work folders
-Clear-StaleMounts @($mountDir, (Join-Path $scratchRoot "mount_re"), (Join-Path $scratchRoot "mount_def"), $workRoot)
+Clear-StaleMounts -Dirs @($mountDir, (Join-Path $scratchRoot "mount_re"), (Join-Path $scratchRoot "mount_def"), $workRoot) -Roots @($scratchRoot, $WorkDir) -IsoPath $IsoPath
 foreach ($d in @($workRoot, $mountDir)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 New-Item -ItemType Directory -Path $isoDir -Force | Out-Null
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null

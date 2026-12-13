@@ -407,7 +407,8 @@ if ($buildMode -in @("2", "3")) {
             New-Item -ItemType Directory -Path $wnsDir -Force | Out-Null
             Start-Process "https://msfn.org/board/topic/149612-winntsetup-v542/"
             Start-Process explorer.exe -ArgumentList "`"$wnsDir`""
-            Write-Host "  1. In the first post of the MSFN thread open the MEGA link." -ForegroundColor White
+            Write-Host "  1. In the first post of the MSFN thread open the MEGA link" -ForegroundColor White
+            Write-Host "     (last known, 2026-12-13: https://mega.nz/folder/ObATya7C#oR2t79bT-4MGjKxOAYwkbQ )." -ForegroundColor White
             Write-Host "  2. Download WinNTSetup_v542_$targetArch.rar (arm64, oldversions and v425_Legacy are not needed)." -ForegroundColor White
             Write-Host "  3. Put the .rar into the folder that has just opened: $wnsDir" -ForegroundColor White
             Write-Host "  An antivirus may delete WinNTSetup_x86.exe after unpacking (Symantec does): add an exclusion for that folder." -ForegroundColor DarkGray

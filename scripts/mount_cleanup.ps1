@@ -2,6 +2,7 @@
 # Leftovers that break the next build:
 #   - dism.exe / DismHost.exe still running on our folders;
 #   - images still mounted (or registered as mounted after a reboot) in mount\, mount_re\, mount_def\;
+#   - registry hives of the image (SOFTWARE, SYSTEM, NTUSER.DAT...) still loaded by a killed DISM, which lock the files;
 #   - the source ISO still attached as a virtual drive;
 #   - mount folders whose files belong to TrustedInstaller, so Remove-Item cannot delete them.
 
@@ -16,6 +17,7 @@ function Test-PathUnder([string]$Path, [string[]]$Roots) {
 }
 
 function Stop-StaleDism([string[]]$Roots) {
+    $ErrorActionPreference = "Continue"
     $procs = @(Get-CimInstance Win32_Process -Filter "Name='dism.exe' or Name='DismHost.exe'" -ErrorAction SilentlyContinue)
     if ($procs.Count -eq 0) { return }
     $alive = @{}
@@ -41,6 +43,32 @@ function Stop-StaleDism([string[]]$Roots) {
     if ($ours.Count + $hosts.Count -gt 0) { Start-Sleep -Seconds 3 }
 }
 
+function Dismount-StaleHives([string[]]$Dirs) {
+    # A killed DISM leaves the offline hives of the image loaded as HKLM\{guid}E:/.../config/SOFTWARE etc.
+    # They lock the files, so neither /Unmount-Wim nor Remove-Item can free the folder until they are unloaded.
+    $ErrorActionPreference = "Continue"
+    $hives = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\hivelist' -ErrorAction SilentlyContinue
+    if (-not $hives) { return }
+    foreach ($h in $hives.PSObject.Properties) {
+        if ($h.Name -notlike '\REGISTRY\*') { continue }
+        $file = [string]$h.Value
+        $hit = $false
+        foreach ($d in $Dirs) {
+            if (-not $d -or $d.Length -lt 4) { continue }
+            $rel = $d.Substring(2).TrimEnd('\') + '\'          # E:\my-w10\mount -> \my-w10\mount\ (the file is a \Device\... path)
+            $slash = $d.TrimEnd('\').Replace('\', '/') + '/'   # DISM names the key after the path with forward slashes
+            if ($file.IndexOf($rel, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $h.Name.IndexOf($slash, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hit = $true; break }
+        }
+        if (-not $hit) { continue }
+        $key = $h.Name -replace '^\\REGISTRY\\MACHINE\\', 'HKLM\' -replace '^\\REGISTRY\\USER\\', 'HKU\'
+        Write-Host "    -> Unloading leftover registry hive $([System.IO.Path]::GetFileName($file.Trim()))..." -ForegroundColor Yellow
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+        & reg.exe unload "$key" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Host "       [WARNING] Could not unload $key (code $LASTEXITCODE)." -ForegroundColor Yellow }
+    }
+}
+
 function Get-RegisteredMounts {
     # DISM keeps its mounts in the registry, so they survive a reboot even when the folder no longer works
     Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\WIMMount\Mounted Images' -ErrorAction SilentlyContinue | ForEach-Object {
@@ -50,6 +78,7 @@ function Get-RegisteredMounts {
 }
 
 function Remove-FolderForce([string]$Dir) {
+    $ErrorActionPreference = "Continue"   # native tools write to stderr; under "Stop" PowerShell 5.1 would abort on it
     if (-not (Test-Path -LiteralPath $Dir)) { return }
     Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue
     if (-not (Test-Path -LiteralPath $Dir)) { return }
@@ -64,6 +93,7 @@ function Remove-FolderForce([string]$Dir) {
 # $Dirs: mount folders and work folders to empty. $Roots: folders whose DISM processes and mounts are ours.
 function Clear-StaleMounts {
     param([string[]]$Dirs, [string[]]$Roots, [string]$IsoPath)
+    $ErrorActionPreference = "Continue"
     $Roots = @($Roots | Where-Object { $_ }) + @($Dirs | Where-Object { $_ })
 
     Stop-StaleDism $Roots
@@ -79,6 +109,7 @@ function Clear-StaleMounts {
     # every registered mount inside our folders, plus the mount folders themselves
     $mounts = @(@(Get-RegisteredMounts | Where-Object { Test-PathUnder $_.MountPath $Roots } | ForEach-Object { $_.MountPath }) +
         @($Dirs | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'Windows')) }) | Sort-Object -Unique)
+    Dismount-StaleHives (@($Dirs) + @($mounts))
     foreach ($m in $mounts) {
         Write-Host "    -> Discarding the leftover mounted image in $m..." -ForegroundColor Yellow
         & dism.exe /English /Unmount-Wim /MountDir:"$m" /Discard 2>&1 | Out-Null
@@ -90,6 +121,7 @@ function Clear-StaleMounts {
     }
     & dism.exe /English /Cleanup-Wim 2>&1 | Out-Null
     & dism.exe /English /Cleanup-Mountpoints 2>&1 | Out-Null
+    Dismount-StaleHives $Dirs
 
     foreach ($d in $Dirs) {
         Remove-FolderForce $d

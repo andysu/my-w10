@@ -405,10 +405,11 @@ if ($buildMode -in @("2", "3")) {
         $wnsAns = (Read-Host "  Add WinNTSetup now? Opens the download page and the folder (Y/N, Enter = N)").Trim()
         if ($wnsAns -match '^[Yy]') {
             New-Item -ItemType Directory -Path $wnsDir -Force | Out-Null
-            Start-Process "https://msfn.org/board/topic/149612-winntsetup-v542/"
+            # The author's MEGA folder (linked from the MSFN thread); msfn.org itself is sometimes down
+            Start-Process "https://mega.nz/folder/ObATya7C#oR2t79bT-4MGjKxOAYwkbQ"
             Start-Process explorer.exe -ArgumentList "`"$wnsDir`""
-            Write-Host "  1. In the first post of the MSFN thread open the MEGA link" -ForegroundColor White
-            Write-Host "     (last known, 2026-12-13: https://mega.nz/folder/ObATya7C#oR2t79bT-4MGjKxOAYwkbQ )." -ForegroundColor White
+            Write-Host "  1. The author's MEGA folder has just opened (link of 2026-12-13). If it is gone, take the current" -ForegroundColor White
+            Write-Host "     link from the first post of https://msfn.org/board/topic/149612-winntsetup-v542/ ." -ForegroundColor White
             Write-Host "  2. Download WinNTSetup_v542_$targetArch.rar (arm64, oldversions and v425_Legacy are not needed)." -ForegroundColor White
             Write-Host "  3. Put the .rar into the folder that has just opened: $wnsDir" -ForegroundColor White
             Write-Host "  An antivirus may delete WinNTSetup_x86.exe after unpacking (Symantec does): add an exclusion for that folder." -ForegroundColor DarkGray

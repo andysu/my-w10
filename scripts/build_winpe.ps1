@@ -98,10 +98,16 @@ if (Test-Path $wnsRoot) {
     # The author publishes one archive per architecture (WinNTSetup_v542_x86.rar, _x64.rar, ...): unpack each once
     foreach ($wnsArchive in (Get-ChildItem -Path $wnsRoot -File | Where-Object { $_.Extension -in ".zip", ".7z", ".rar" })) {
         $wnsUnpacked = Join-Path $wnsRoot ("_" + $wnsArchive.BaseName)
-        if (-not (Test-Path $wnsUnpacked)) {
+        # Unpack once; again if the program itself is missing (antivirus products often delete WinNTSetup*.exe)
+        if (-not (Get-ChildItem -Path $wnsUnpacked -Recurse -File -Filter "WinNTSetup*.exe" -ErrorAction SilentlyContinue)) {
             Write-Host "    -> Unpacking $($wnsArchive.Name)..." -ForegroundColor Cyan
             & $sevenZipExe x $wnsArchive.FullName "-o$wnsUnpacked" -y | Out-Null
             if ($LASTEXITCODE -ne 0) { Write-Host "    [WARNING] Could not unpack $($wnsArchive.Name)." -ForegroundColor Yellow }
+            Start-Sleep -Seconds 3
+            if (-not (Get-ChildItem -Path $wnsUnpacked -Recurse -File -Filter "WinNTSetup*.exe" -ErrorAction SilentlyContinue)) {
+                Write-Host "    [WARNING] $($wnsArchive.Name): WinNTSetup*.exe vanished right after unpacking - an antivirus removed it." -ForegroundColor Yellow
+                Write-Host "              Restore it from the antivirus quarantine or exclude $wnsRoot, then build again." -ForegroundColor Yellow
+            }
         }
     }
     $wnsExe = Get-ChildItem -Path $wnsRoot -Recurse -File -Filter "WinNTSetup*.exe" -ErrorAction SilentlyContinue |

@@ -393,6 +393,28 @@ if ($buildMode -in @("2", "3")) {
         $sbChoice = (Read-Host "Your choice (1/2, Enter = 1)").Trim()
     }
     if ($sbChoice -eq "2") { $peArgs["SecureBoot2023"] = $true }
+
+    # WinNTSetup (menu item [W]) is not downloaded by script: it is published only via the MSFN thread links.
+    # If this PC has no copy for the architecture yet, offer to open the page and the folder for the archive.
+    $wnsDir = Join-Path $WorkDir "tools\winntsetup"
+    $wnsHave = Get-ChildItem -Path $wnsDir -Recurse -File -Filter "WinNTSetup*$targetArch*" -ErrorAction SilentlyContinue
+    if (-not $wnsHave) {
+        Write-Host ""
+        Write-Host "  WinNTSetup ($targetArch) is not in $wnsDir." -ForegroundColor Yellow
+        Write-Host "  It adds menu item [W] to WinPE: install any Windows (XP ... 11) with more options." -ForegroundColor DarkGray
+        $wnsAns = (Read-Host "  Add WinNTSetup now? Opens the download page and the folder (Y/N, Enter = N)").Trim()
+        if ($wnsAns -match '^[Yy]') {
+            New-Item -ItemType Directory -Path $wnsDir -Force | Out-Null
+            Start-Process "https://msfn.org/board/topic/149612-winntsetup-v542/"
+            Start-Process explorer.exe -ArgumentList "`"$wnsDir`""
+            Write-Host "  1. In the first post of the MSFN thread open the MEGA link." -ForegroundColor White
+            Write-Host "  2. Download WinNTSetup_v542_$targetArch.rar (arm64, oldversions and v425_Legacy are not needed)." -ForegroundColor White
+            Write-Host "  3. Put the .rar into the folder that has just opened: $wnsDir" -ForegroundColor White
+            Write-Host "  An antivirus may delete WinNTSetup_x86.exe after unpacking (Symantec does): add an exclusion for that folder." -ForegroundColor DarkGray
+            [void](Read-Host "  Press Enter when the archive is there (or Enter to go on without it)")
+        }
+    }
+
     if (Test-Path $winpeScript) {
         & $winpeScript -WorkDir $WorkDir -IsoPath $isoFile.FullName -TargetArch $targetArch @peArgs
     } else {

@@ -311,6 +311,14 @@ for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
     )
 )
 
+rem XP-BEGIN
+rem Windows XP setup CDs (for example an XP ISO attached as a second DVD drive) are listed as drives
+for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist "%%D:\I386\SETUPLDR.BIN" (
+    set /a ISO_COUNT+=1
+    set "ISO_!ISO_COUNT!=%%D:"
+    echo   [!ISO_COUNT!] %%D:\  - Windows XP setup CD / folder
+)
+rem XP-END
 if "%ISO_COUNT%"=="0" echo   [^^!] No .iso files found automatically.
 echo.
 echo   [M] Enter path to .iso manually
@@ -354,7 +362,7 @@ if /i "%PICK%"=="D" (
 )
 if /i "%PICK%"=="M" (
     set "ISO_PATH="
-    set /p "ISO_PATH=Full path to .iso: "
+    set /p "ISO_PATH=Full path to .iso (or the drive of a Windows XP CD, e.g. E:): "
     set "ISO_PATH=!ISO_PATH:"=!"
     if not exist "!ISO_PATH!" (
         echo [ERROR] File not found: !ISO_PATH!
@@ -749,7 +757,8 @@ rem %1 = drive letter -> DOL = disk number. "detail volume" marks the volume's d
 set "DOL="
 > "%TEMP%\dv.txt" echo select volume %1
 >> "%TEMP%\dv.txt" echo detail volume
-for /f "tokens=1,3" %%A in ('diskpart /s "%TEMP%\dv.txt" ^| findstr /b /l /c:"*"') do if "%%A"=="*" set "DOL=%%B"
+rem WinPE has no findstr: "find" picks the lines with "*", the first token must be the "*" itself.
+for /f "tokens=1,3" %%A in ('diskpart /s "%TEMP%\dv.txt" ^| find "*"') do if "%%A"=="*" set "DOL=%%B"
 exit /b 0
 
 rem XP-BEGIN
@@ -757,6 +766,11 @@ rem XP-BEGIN
 rem Windows XP / Server 2003 (NT 5.x Setup): I386\SETUPLDR.BIN on the ISO. No ( ) blocks: see :DETECT_WIM.
 set "XP_DIR="
 set "XP_X64="
+set "XP_SRC=ISO"
+if exist "%ISO_PATH%\I386\SETUPLDR.BIN" set "XP_SRC=DIR"
+if "%XP_SRC%"=="DIR" set "XP_DIR=I386"
+if "%XP_SRC%"=="DIR" if exist "%ISO_PATH%\AMD64\SETUPLDR.BIN" set "XP_X64=1"
+if "%XP_SRC%"=="DIR" exit /b 0
 7z.exe l -ba "%ISO_PATH%" "I386\SETUPLDR.BIN" 2>nul | find /i "SETUPLDR.BIN" >nul
 if not errorlevel 1 set "XP_DIR=I386"
 7z.exe l -ba "%ISO_PATH%" "AMD64\SETUPLDR.BIN" 2>nul | find /i "SETUPLDR.BIN" >nul
@@ -818,15 +832,25 @@ if not exist "%XPD%:\" goto XP_FAIL_DP
 
 echo.
 echo [2/5] Copying the XP source to %XPD%:\$WIN_NT$.~LS\I386...
+if "%XP_SRC%"=="DIR" goto XP_COPY_DIR
 7z.exe x "%ISO_PATH%" "I386" -o"%XPD%:\$WIN_NT$.~LS" -y >nul
 if errorlevel 1 goto XP_FAIL_COPY
-if not exist "%XPD%:\$WIN_NT$.~LS\I386\SETUPLDR.BIN" goto XP_FAIL_COPY
 7z.exe l -ba "%ISO_PATH%" "$OEM$" 2>nul | find /i "$OEM$" >nul
 if not errorlevel 1 7z.exe x "%ISO_PATH%" "$OEM$" -o"%XPD%:\$WIN_NT$.~LS" -y >nul
+goto XP_COPIED
+:XP_COPY_DIR
+xcopy "%ISO_PATH%\I386\*" "%XPD%:\$WIN_NT$.~LS\I386\" /E /H /I /Y /Q >nul
+if errorlevel 1 goto XP_FAIL_COPY
+if exist "%ISO_PATH%\$OEM$\" xcopy "%ISO_PATH%\$OEM$\*" "%XPD%:\$WIN_NT$.~LS\$OEM$\" /E /H /I /Y /Q >nul
+:XP_COPIED
+if not exist "%XPD%:\$WIN_NT$.~LS\I386\SETUPLDR.BIN" goto XP_FAIL_COPY
+rem Files copied from a CD are read-only; Setup must be able to delete its temporary folders later
+attrib -R "%XPD%:\$WIN_NT$.~LS\*" /S /D >nul 2>&1
 
 echo [3/5] Preparing the text-mode boot folder %XPD%:\$WIN_NT$.~BT...
 xcopy "%XPD%:\$WIN_NT$.~LS\I386\*" "%XPD%:\$WIN_NT$.~BT\" /E /H /I /Y /Q >nul
 if errorlevel 1 goto XP_FAIL_COPY
+attrib -R "%XPD%:\$WIN_NT$.~BT\*" /S /D >nul 2>&1
 set "XP_SIF_OLD="
 if exist "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" set "XP_SIF_OLD=1"
 if exist "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" ren "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" WINNT.ORI

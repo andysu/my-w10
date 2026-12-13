@@ -854,18 +854,8 @@ attrib -R "%XPD%:\$WIN_NT$.~BT\*" /S /D >nul 2>&1
 set "XP_SIF_OLD="
 if exist "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" set "XP_SIF_OLD=1"
 if exist "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" ren "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" WINNT.ORI
-> "%XPD%:\$WIN_NT$.~BT\WINNT.SIF" (
-    echo [Data]
-    echo MsDosInitiated="1"
-    echo floppyless="1"
-    echo AutoPartition="0"
-    echo UseSignatures="no"
-    echo InstallDir="\WINDOWS"
-    echo winntupgrade="no"
-    echo win9xupgrade="no"
-    echo OriSrc="A:\I386"
-    echo OriTyp="5"
-)
+call :XP_WRITE_DATA "%XPD%:\$WIN_NT$.~BT\WINNT.SIF"
+if defined XP_SIF_OLD call :XP_MERGE_SIF "%XPD%:\$WIN_NT$.~BT\WINNT.ORI" "%XPD%:\$WIN_NT$.~BT\WINNT.SIF"
 
 echo [4/5] Copying the Setup loader to %XPD%:\ ...
 copy /y "%XPD%:\$WIN_NT$.~LS\I386\SETUPLDR.BIN" "%XPD%:\NTLDR" >nul
@@ -889,10 +879,56 @@ echo   Remove the USB drive and reboot. Boot from Disk %DISK_NUM% in Legacy BIOS
 echo   the blue Windows XP Setup starts. Install to the existing partition C:
 echo   and choose "Leave the current file system intact (no changes)".
 echo   Do NOT format it: the setup files are on that partition.
-if defined XP_SIF_OLD echo   Note: the ISO's I386\WINNT.SIF answers were replaced, kept as WINNT.ORI.
+if defined XP_SIF_OLD echo   Your I386\WINNT.SIF answers are used: [Data] replaced, Repartition / AutoPartition removed.
 echo ========================================================================
 pause
 goto MAIN_MENU
+
+:XP_WRITE_DATA
+rem %1 = WINNT.SIF to create. [Data] tells text-mode Setup it runs from a local source on this disk.
+> "%~1" (
+    echo [Data]
+    echo MsDosInitiated="1"
+    echo floppyless="1"
+    echo AutoPartition="0"
+    echo UseSignatures="no"
+    echo InstallDir="\WINDOWS"
+    echo winntupgrade="no"
+    echo win9xupgrade="no"
+    echo OriSrc="A:\I386"
+    echo OriTyp="5"
+)
+exit /b 0
+
+:XP_MERGE_SIF
+rem %1 = the ISO's WINNT.SIF, %2 = ours (already has [Data]). Append the user's answers, except:
+rem   the [Data] section (ours wins) and Repartition / AutoPartition, which would wipe or pick
+rem   another partition and lose the setup files. No delayed expansion: "!" in values must survive.
+setlocal DisableDelayedExpansion
+set "SKIP="
+for /f "usebackq delims=" %%L in ("%~1") do (
+    > "%TEMP%\sifl.txt" echo(%%L
+    set "HDR="
+    find "[" "%TEMP%\sifl.txt" >nul && (find "=" "%TEMP%\sifl.txt" >nul || set "HDR=1")
+    if defined HDR (
+        set "SKIP="
+        find /i "[Data]" "%TEMP%\sifl.txt" >nul && set "SKIP=1"
+    )
+    set "DROP="
+    if defined SKIP set "DROP=1"
+    if defined SKIP if not defined HDR find /i "UnattendedInstall" "%TEMP%\sifl.txt" >nul && (set "DROP=" & set "XP_UNATT=1")
+    if not defined HDR find /i "Repartition" "%TEMP%\sifl.txt" >nul && set "DROP=1"
+    if not defined HDR find /i "AutoPartition" "%TEMP%\sifl.txt" >nul && set "DROP=1"
+    if defined XP_UNATT >> "%~2.data" echo(%%L
+    if not defined XP_UNATT if not defined DROP >> "%~2.rest" echo(%%L
+    set "XP_UNATT="
+)
+if exist "%~2.data" type "%~2.data" >> "%~2"
+if exist "%~2.rest" type "%~2.rest" >> "%~2"
+del "%~2.data" "%~2.rest" >nul 2>&1
+del "%TEMP%\sifl.txt" >nul 2>&1
+endlocal
+exit /b 0
 
 :XP_FAIL_DP
 echo [ERROR] DiskPart failed: the XP partition was not created.
